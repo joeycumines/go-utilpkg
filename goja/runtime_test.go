@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/joeycumines/goja/parser"
+	"github.com/dop251/goja/parser"
 )
 
 func TestGlobalObjectProto(t *testing.T) {
