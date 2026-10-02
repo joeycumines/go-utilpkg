@@ -101,7 +101,6 @@ var (
 		"test/language/statements/class/elements/private-getter-is-not-a-own-property.js":  true,
 
 		// restricted unicode regexp syntax
-		"test/built-ins/RegExp/unicode_restricted_quantifiable_assertion.js":         true,
 		"test/built-ins/RegExp/unicode_restricted_octal_escape.js":                   true,
 		"test/built-ins/RegExp/unicode_restricted_incomple_quantifier.js":            true,
 		"test/built-ins/RegExp/unicode_restricted_incomplete_quantifier.js":          true,
@@ -165,12 +164,6 @@ var (
 		"test/language/literals/string/S7.8.4_A4.3_T2.js":             true,
 		"test/language/literals/string/S7.8.4_A4.3_T1.js":             true,
 
-		// Regexp
-		"test/language/literals/regexp/invalid-range-negative-lookbehind.js":    true,
-		"test/language/literals/regexp/invalid-range-lookbehind.js":             true,
-		"test/language/literals/regexp/invalid-optional-negative-lookbehind.js": true,
-		"test/language/literals/regexp/invalid-optional-lookbehind.js":          true,
-
 		// unicode full case folding
 		"test/built-ins/RegExp/unicode_full_case_folding.js": true,
 
@@ -203,38 +196,13 @@ var (
 		"test/built-ins/RegExp/CharacterClassEscapes/character-class-digit-class-escape-negative-cases.js":          true,
 		"test/built-ins/RegExp/CharacterClassEscapes/character-class-non-whitespace-class-escape-positive-cases.js": true,
 
-		// JSON (rawJSON, reviver)
-		"test/built-ins/JSON/isRawJSON/not-a-constructor.js":                        true,
-		"test/built-ins/JSON/isRawJSON/length.js":                                   true,
-		"test/built-ins/JSON/isRawJSON/prop-desc.js":                                true,
-		"test/built-ins/JSON/isRawJSON/basic.js":                                    true,
-		"test/built-ins/JSON/isRawJSON/name.js":                                     true,
-		"test/built-ins/JSON/isRawJSON/builtin.js":                                  true,
+		// JSON (reviver)
+		"test/built-ins/JSON/rawJSON/bigint-raw-json-can-be-stringified.js":         true,
 		"test/built-ins/JSON/parse/reviver-forward-modifies-object.js":              true,
 		"test/built-ins/JSON/parse/reviver-context-source-primitive-literal.js":     true,
 		"test/built-ins/JSON/parse/reviver-context-source-object-literal.js":        true,
 		"test/built-ins/JSON/parse/reviver-context-source-array-literal.js":         true,
 		"test/built-ins/JSON/parse/reviver-call-args-after-forward-modification.js": true,
-
-		// Error.isError
-		"test/built-ins/Error/isError/symbols.js":                                   true,
-		"test/built-ins/Error/isError/primitives.js":                                true,
-		"test/built-ins/Error/isError/prop-desc.js":                                 true,
-		"test/built-ins/Error/isError/name.js":                                      true,
-		"test/built-ins/Error/isError/is-a-constructor.js":                          true,
-		"test/built-ins/Error/isError/fake-errors.js":                               true,
-		"test/built-ins/Error/isError/errors.js":                                    true,
-		"test/built-ins/Error/isError/non-error-objects.js":                         true,
-		"test/built-ins/Error/isError/error-subclass.js":                            true,
-		"test/built-ins/Error/isError/bigints.js":                                   true,
-		"test/built-ins/Error/error-message-tostring-symbol.js":                     true,
-		"test/built-ins/NativeErrors/nativeerror-tostring-message-throws-symbol.js": true,
-
-		// Object, Array, AggregateError
-		"test/built-ins/Object/prototype/setPrototypeOf-with-non-circular-values.js":           true,
-		"test/built-ins/Object/prototype/setPrototypeOf-with-non-circular-values-__proto__.js": true,
-		"test/built-ins/Array/prototype/flat/non-numeric-depth-should-not-throw.js":            true,
-		"test/built-ins/AggregateError/errors-iterabletolist.js":                               true,
 
 		// Language tests (class, with, module, expressions, identifiers)
 		"test/language/statements/class/subclass/private-class-field-on-nonextensible-return-override.js":                                   true,
@@ -251,12 +219,6 @@ var (
 		"test/language/module-code/ambiguous-export-bindings/namespace-unambiguous-if-import-star-as-and-export.js":                         true,
 		"test/language/module-code/top-level-await/pending-async-dep-from-cycle.js":                                                         true,
 		"test/language/module-code/top-level-await/module-graphs-does-not-hang.js":                                                          true,
-
-		// Extended Unicode group names in non-unicode regexp
-		"test/built-ins/RegExp/named-groups/non-unicode-property-names-valid.js": true,
-
-		// \k without groups and Go regex engine
-		"test/annexB/built-ins/RegExp/named-groups/non-unicode-malformed.js": true,
 
 		// Duplicate group name and Go regex engine
 		"test/language/literals/regexp/named-groups/invalid-duplicate-groupspecifier.js":     true,
@@ -299,10 +261,8 @@ var (
 		"regexp-v-flag",
 		"iterator-helpers",
 		"symbols-as-weakmap-keys",
-		"uint8array-base64",
 		"String.prototype.toWellFormed",
 		"explicit-resource-management",
-		"set-methods",
 		"promise-try",
 		"promise-with-resolvers",
 		"array-grouping",
@@ -414,9 +374,6 @@ func init() {
 		// Map getOrInsert*
 		"test/built-ins/WeakMap/prototype/getOrInsert",
 		"test/built-ins/Map/prototype/getOrInsert",
-
-		// rawJSON isn not supported
-		"test/built-ins/JSON/rawJSON",
 	)
 
 }
@@ -444,10 +401,6 @@ type tc39TestCtx struct {
 	sabStub      *Program
 	//lint:ignore U1000 Only used with race
 	testQueue []tc39Test
-
-	// externalPromiseJobs enables a PromiseJobEnqueuer drained via RunPromiseJob
-	// after each RunProgram.
-	externalPromiseJobs bool
 }
 
 type TC39MetaNegative struct {
@@ -558,16 +511,6 @@ func (ctx *tc39TestCtx) runTC39Test(name, src string, meta *tc39Meta, t testing.
 		}
 	}()
 	vm := New()
-
-	// When set, install a PromiseJobEnqueuer and drain via RunPromiseJob after
-	// each RunProgram.
-	var drain func() error
-	if ctx.externalPromiseJobs {
-		runner := &externalJobRunner{vm: vm}
-		vm.SetPromiseJobEnqueuer(runner.enqueue)
-		drain = runner.drain
-	}
-
 	_262 := vm.NewObject()
 	_262.Set("detachArrayBuffer", ctx.detachArrayBuffer)
 	_262.Set("createRealm", ctx.throwIgnorableTestError)
@@ -582,13 +525,10 @@ func (ctx *tc39TestCtx) runTC39Test(name, src string, meta *tc39Meta, t testing.
 	vm.Set("$262", _262)
 	vm.Set("IgnorableTestError", ignorableTestError)
 	vm.RunProgram(ctx.sabStub)
-	if drain != nil {
-		drain()
-	}
 	var out []string
 	async := meta.hasFlag("async")
 	if async {
-		err := ctx.runFile(ctx.base, path.Join("harness", "doneprintHandle.js"), vm, drain)
+		err := ctx.runFile(ctx.base, path.Join("harness", "doneprintHandle.js"), vm)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -599,7 +539,7 @@ func (ctx *tc39TestCtx) runTC39Test(name, src string, meta *tc39Meta, t testing.
 		vm.Set("print", t.Log)
 	}
 
-	err, early := ctx.runTC39Script(name, src, meta.Includes, vm, drain)
+	err, early := ctx.runTC39Script(name, src, meta.Includes, vm)
 
 	if err != nil {
 		if meta.Negative.Type == "" {
@@ -774,36 +714,30 @@ func (ctx *tc39TestCtx) compile(base, name string) (*Program, error) {
 
 	return prg, nil
 }
-func (ctx *tc39TestCtx) runFile(base, name string, vm *Runtime, drain func() error) error {
+
+func (ctx *tc39TestCtx) runFile(base, name string, vm *Runtime) error {
 	prg, err := ctx.compile(base, name)
 	if err != nil {
 		return err
 	}
-
 	_, err = vm.RunProgram(prg)
-	if err != nil {
-		return err
-	}
-	if drain != nil {
-		return drain()
-	}
-	return nil
+	return err
 }
 
-func (ctx *tc39TestCtx) runTC39Script(name, src string, includes []string, vm *Runtime, drain func() error) (err error, early bool) {
+func (ctx *tc39TestCtx) runTC39Script(name, src string, includes []string, vm *Runtime) (err error, early bool) {
 	early = true
-	err = ctx.runFile(ctx.base, path.Join("harness", "assert.js"), vm, drain)
+	err = ctx.runFile(ctx.base, path.Join("harness", "assert.js"), vm)
 	if err != nil {
 		return
 	}
 
-	err = ctx.runFile(ctx.base, path.Join("harness", "sta.js"), vm, drain)
+	err = ctx.runFile(ctx.base, path.Join("harness", "sta.js"), vm)
 	if err != nil {
 		return
 	}
 
 	for _, include := range includes {
-		err = ctx.runFile(ctx.base, path.Join("harness", include), vm, drain)
+		err = ctx.runFile(ctx.base, path.Join("harness", include), vm)
 		if err != nil {
 			return
 		}
@@ -818,12 +752,6 @@ func (ctx *tc39TestCtx) runTC39Script(name, src string, includes []string, vm *R
 
 	early = false
 	_, err = vm.RunProgram(p)
-	if err != nil {
-		return
-	}
-	if drain != nil {
-		err = drain()
-	}
 
 	return
 }
@@ -853,18 +781,6 @@ func (ctx *tc39TestCtx) runTC39Tests(name string) {
 
 }
 
-// runAllTC39Tests runs the test262 directories shared by all run modes.
-func (ctx *tc39TestCtx) runAllTC39Tests() {
-	ctx.runTC39Tests("test/language")
-	ctx.runTC39Tests("test/built-ins")
-	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/substr")
-	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/trimLeft")
-	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/trimRight")
-	ctx.runTC39Tests("test/annexB/built-ins/escape")
-	ctx.runTC39Tests("test/annexB/built-ins/unescape")
-	ctx.runTC39Tests("test/annexB/built-ins/RegExp")
-}
-
 func TestTC39(t *testing.T) {
 	if testing.Short() {
 		t.Skip()
@@ -883,7 +799,16 @@ func TestTC39(t *testing.T) {
 	t.Run("tc39", func(t *testing.T) {
 		ctx.t = t
 		//ctx.runTC39File("test/language/types/number/8.5.1.js", t)
-		ctx.runAllTC39Tests()
+		ctx.runTC39Tests("test/language")
+		ctx.runTC39Tests("test/built-ins")
+		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/substr")
+		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/trimLeft")
+		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/trimRight")
+		ctx.runTC39Tests("test/annexB/built-ins/escape")
+		ctx.runTC39Tests("test/annexB/built-ins/unescape")
+		ctx.runTC39Tests("test/annexB/built-ins/RegExp")
+		ctx.runTC39Tests("test/annexB/language/comments")
+
 		ctx.flush()
 	})
 
