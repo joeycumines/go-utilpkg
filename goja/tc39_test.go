@@ -257,7 +257,6 @@ var (
 		"regexp-v-flag",
 		"symbols-as-weakmap-keys",
 		"explicit-resource-management",
-		"array-grouping",
 		"Math.sumPrecise",
 		"Float16Array",
 		"arraybuffer-transfer",
