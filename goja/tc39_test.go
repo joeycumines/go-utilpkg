@@ -251,7 +251,6 @@ var (
 
 		"regexp-duplicate-named-groups",
 		"regexp-v-flag",
-		"symbols-as-weakmap-keys",
 		"explicit-resource-management",
 		"Float16Array",
 		"Array.fromAsync",
@@ -354,10 +353,6 @@ func init() {
 		"test/language/export/",
 		"test/language/import/",
 		"test/language/module-code/",
-
-		// Map getOrInsert*
-		"test/built-ins/WeakMap/prototype/getOrInsert",
-		"test/built-ins/Map/prototype/getOrInsert",
 	)
 
 }
