@@ -1,6 +1,6 @@
 module github.com/joeycumines/goja-protojson
 
-go 1.27.2
+go 1.27.4
 
 require (
 	github.com/joeycumines/goja v0.0.0-20261011012432-cfeebc479e4c
@@ -10,8 +10,8 @@ require (
 )
 
 require (
-	github.com/dlclark/regexp2/v2 v2.8.4 // indirect
+	github.com/dlclark/regexp2/v2 v2.13.0 // indirect
 	github.com/go-sourcemap/sourcemap v2.1.4+incompatible // indirect
-	github.com/google/pprof v0.0.0-20261008003335-7bae8d8c4c9e // indirect
-	golang.org/x/text v0.43.0 // indirect
+	github.com/google/pprof v0.0.0-20261111200114-fac431ef4d26 // indirect
+	golang.org/x/text v0.44.0 // indirect
 )
