@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/joeycumines/goja/unistring"
+	"github.com/dop251/goja/unistring"
 )
 
 const TESTLIB = `
@@ -1108,6 +1108,54 @@ func TestIfMultipleLabels(t *testing.T) {
 	}
 	`
 	testScript(SCRIPT, _undefined, t)
+}
+
+func TestLabelledFunctionDeclaration(t *testing.T) {
+	const SCRIPT = `
+	assert.sameValue(g(), 1, "hoisted");
+	l: function g() {
+		return 1;
+	}
+
+	a: b: function h() {
+		return 2;
+	}
+	assert.sameValue(h(), 2, "multiple labels");
+
+	function f() {
+		return inner();
+		l: function inner() {
+			return 3;
+		}
+	}
+	assert.sameValue(f(), 3, "function body");
+
+	{
+		assert.sameValue(blk(), 4, "block");
+		l: function blk() {
+			return 4;
+		}
+	}
+
+	assert.sameValue(eval("1; l: function e() {}"), 1, "completion value");
+
+	assert.throws(SyntaxError, function() {
+		eval("'use strict'; l: function f() {}");
+	}, "strict mode");
+	assert.throws(SyntaxError, function() {
+		eval("l: function* f() {}");
+	}, "generator");
+	assert.throws(SyntaxError, function() {
+		eval("l: async function f() {}");
+	}, "async function");
+	assert.throws(SyntaxError, function() {
+		eval("if (true) l: function f() {}");
+	}, "if statement body");
+	assert.throws(SyntaxError, function() {
+		eval("while (false) l: function f() {}");
+	}, "loop body");
+	`
+	testScriptWithTestLib(SCRIPT, _undefined, t)
 }
 
 func TestBreakOutOfTry(t *testing.T) {
@@ -2464,6 +2512,41 @@ func TestForInLetWithInitializer(t *testing.T) {
 	}
 }
 
+func TestForInVarWithInitializer(t *testing.T) {
+	const SCRIPT = `
+	function f() {
+		var effects = 0;
+		var iterations = 0;
+		var stored;
+		for (var a = (++effects, -1) in stored = a, {x: 0, y: 1}) {
+			iterations++;
+		}
+		return [effects, iterations, stored, a];
+	}
+	assert(compareArray(f(), [1, 2, -1, "y"]), "function var");
+
+	for (var b = 1 in {});
+	assert.sameValue(b, 1, "global var");
+
+	for (var fn = function() {} in {});
+	assert.sameValue(fn.name, "fn", "function name");
+
+	assert.throws(SyntaxError, function() {
+		eval("'use strict'; for (var c = 0 in {});");
+	}, "strict mode");
+	assert.throws(SyntaxError, function() {
+		eval("for (var [c] = 0 in {});");
+	}, "array pattern");
+	assert.throws(SyntaxError, function() {
+		eval("for (var {c} = 0 in {});");
+	}, "object pattern");
+	assert.throws(SyntaxError, function() {
+		eval("for (var c = 0 of []);");
+	}, "for-of");
+	`
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
 func TestForInLoop(t *testing.T) {
 	const SCRIPT = `
 	function Proto() {}
@@ -3629,6 +3712,48 @@ func TestFuncNameAssign(t *testing.T) {
 	`
 
 	testScript(SCRIPT, valueTrue, t)
+}
+
+func TestFuncNameAssignParenthesized(t *testing.T) {
+	const SCRIPT = `
+	var f, c, a, l1, l2, l3, d1, d2;
+	(f) = function() {};
+	assert.sameValue(f.name, "", "function");
+	((c)) = class {};
+	assert.sameValue(c.name, "", "class");
+	(a) = () => {};
+	assert.sameValue(a.name, "", "arrow function");
+
+	(l1) ??= function() {};
+	assert.sameValue(l1.name, "", "??=");
+	(l2) ||= function() {};
+	assert.sameValue(l2.name, "", "||=");
+	l3 = 1;
+	(l3) &&= function() {};
+	assert.sameValue(l3.name, "", "&&=");
+
+	[(d1) = function() {}] = [];
+	assert.sameValue(d1.name, "", "array destructuring");
+	({x: (d2) = function() {}} = {});
+	assert.sameValue(d2.name, "", "object destructuring");
+
+	(function() {
+		var f;
+		(f) = function() {};
+		assert.sameValue(f.name, "", "local variable");
+		[(f) = function() {}] = [];
+		assert.sameValue(f.name, "", "local variable, destructuring");
+	})();
+
+	var g, h, k;
+	g = (function() {});
+	assert.sameValue(g.name, "g", "parenthesized function");
+	[h = function() {}] = [];
+	assert.sameValue(h.name, "h", "array destructuring without parentheses");
+	({x: k = function() {}} = {});
+	assert.sameValue(k.name, "k", "object destructuring without parentheses");
+	`
+	testScriptWithTestLib(SCRIPT, _undefined, t)
 }
 
 func TestLexicalDeclGlobal(t *testing.T) {
