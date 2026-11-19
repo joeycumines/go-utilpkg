@@ -393,7 +393,7 @@ func (r *regexp2Wrapper) findAllSubmatchIndexUnicode(rt *Runtime, s unicodeStrin
 				return false
 			}
 			if result.indexes[0] == result.indexes[1] {
-				start = advanceStringIndex(s, start, false)
+				start = advanceStringIndex(s, start, true)
 			} else {
 				start = result.indexes[1]
 			}
