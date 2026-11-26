@@ -9,9 +9,9 @@ node types are concerned) and may change in the future.
 package ast
 
 import (
-	"github.com/dop251/goja/file"
-	"github.com/dop251/goja/token"
-	"github.com/dop251/goja/unistring"
+	"github.com/joeycumines/goja/file"
+	"github.com/joeycumines/goja/token"
+	"github.com/joeycumines/goja/unistring"
 )
 
 type PropertyKind string
@@ -21,6 +21,22 @@ const (
 	PropertyKindGet    PropertyKind = "get"
 	PropertyKindSet    PropertyKind = "set"
 	PropertyKindMethod PropertyKind = "method"
+)
+
+// NumberLiteralKind describes the lexical form of a numeric literal, in
+// particular whether it uses legacy syntax that is only allowed in sloppy mode.
+type NumberLiteralKind uint8
+
+const (
+	// NumberLiteralPlain is a numeric literal that does not use any legacy
+	// syntax, e.g. 10, 0, 0.5, 0e1, 0x10, 0o17, 0b1 or 1_000.
+	NumberLiteralPlain NumberLiteralKind = iota
+	// NumberLiteralLegacyOctal is a legacy octal integer literal, e.g. 0777.
+	// Legacy octal literals are only allowed in sloppy mode.
+	NumberLiteralLegacyOctal
+	// NumberLiteralNonOctalDecimal is a decimal integer literal with a leading
+	// zero, e.g. 089 or 08e5. It is only allowed in sloppy mode.
+	NumberLiteralNonOctalDecimal
 )
 
 // All nodes implement the Node interface.
@@ -83,6 +99,10 @@ type (
 		Operator token.Token
 		Left     Expression
 		Right    Expression
+
+		// Left is an identifier in parentheses, e.g. (a) = function() {}. It's not an IdentifierRef,
+		// so an anonymous function or class on the right does not get its name.
+		ParenthesizedLeft bool
 	}
 
 	BadExpression struct {
@@ -207,6 +227,7 @@ type (
 		Idx     file.Idx
 		Literal string
 		Value   interface{}
+		Kind    NumberLiteralKind
 	}
 
 	ObjectLiteral struct {

@@ -9,11 +9,12 @@ import (
 
 	"github.com/joeycumines/goja/unistring"
 
-	"github.com/joeycumines/goja/parser"
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
 	"golang.org/x/text/unicode/norm"
 )
+
+const WhitespaceChars = " \f\n\r\t\v\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 
 func (r *Runtime) collator() *collate.Collator {
 	collator := r._collator
@@ -36,10 +37,10 @@ func toString(arg Value) String {
 
 func (r *Runtime) builtin_String(call FunctionCall) Value {
 	if len(call.Arguments) > 0 {
-		return toString(call.Arguments[0])
-	} else {
-		return stringEmpty
+		return toString(call.Argument(0))
 	}
+
+	return stringEmpty
 }
 
 func (r *Runtime) _newString(s String, proto *Object) *Object {
@@ -258,29 +259,29 @@ func (r *Runtime) stringproto_concat(call FunctionCall) Value {
 
 	if allAscii {
 		var buf strings.Builder
-		buf.Grow(totalLen)
+		buf.Grow(toStringLen(totalLen))
 		for _, s := range strs {
 			buf.WriteString(s.String())
 		}
 		return asciiString(buf.String())
-	} else {
-		buf := make([]uint16, totalLen+1)
-		buf[0] = unistring.BOM
-		pos := 1
-		for _, s := range strs {
-			switch s := s.(type) {
-			case asciiString:
-				for i := 0; i < len(s); i++ {
-					buf[pos] = uint16(s[i])
-					pos++
-				}
-			case unicodeString:
-				copy(buf[pos:], s[1:])
-				pos += s.Length()
-			}
-		}
-		return unicodeString(buf)
 	}
+
+	buf := make([]uint16, totalLen+1)
+	buf[0] = unistring.BOM
+	pos := 1
+	for _, s := range strs {
+		switch s := s.(type) {
+		case asciiString:
+			for i := 0; i < len(s); i++ {
+				buf[pos] = uint16(s[i])
+				pos++
+			}
+		case unicodeString:
+			copy(buf[pos:], s[1:])
+			pos += s.Length()
+		}
+	}
+	return unicodeString(buf)
 }
 
 func (r *Runtime) stringproto_endsWith(call FunctionCall) Value {
@@ -471,13 +472,18 @@ func (r *Runtime) stringproto_normalize(call FunctionCall) Value {
 	case asciiString:
 		return s
 	case unicodeString:
-		ss := s.String()
-		return newStringValue(f.String(ss))
+		return s.normalize(f)
 	case *importedString:
 		if s.scanned && s.u == nil {
 			return asciiString(s.s)
 		}
 		return newStringValue(f.String(s.s))
+	case *concatString:
+		a, u := devirtualizeString(s)
+		if u == nil {
+			return a
+		}
+		return u.normalize(f)
 	default:
 		panic(unknownStringTypeErr(s))
 	}
@@ -571,7 +577,7 @@ func (r *Runtime) stringproto_repeat(call FunctionCall) Value {
 	a, u := devirtualizeString(s)
 	if u == nil {
 		var sb strings.Builder
-		sb.Grow(len(a) * num)
+		sb.Grow(safeMul(len(a), num))
 		for i := 0; i < num; i++ {
 			sb.WriteString(string(a))
 		}
@@ -579,7 +585,7 @@ func (r *Runtime) stringproto_repeat(call FunctionCall) Value {
 	}
 
 	var sb unicodeStringBuilder
-	sb.Grow(u.Length() * num)
+	sb.Grow(safeMul(u.Length(), num))
 	for i := 0; i < num; i++ {
 		sb.writeUnicodeString(u)
 	}
@@ -1041,27 +1047,46 @@ func (r *Runtime) stringproto_toWellFormed(call FunctionCall) Value {
 }
 
 func (r *Runtime) stringproto_trim(call FunctionCall) Value {
-	r.checkObjectCoercible(call.This)
-	s := call.This.toString()
-
-	// TODO handle invalid UTF-16
-	return newStringValue(strings.Trim(s.String(), parser.WhitespaceChars))
+	return r.trimString(call, true, true)
 }
 
 func (r *Runtime) stringproto_trimEnd(call FunctionCall) Value {
-	r.checkObjectCoercible(call.This)
-	s := call.This.toString()
-
-	// TODO handle invalid UTF-16
-	return newStringValue(strings.TrimRight(s.String(), parser.WhitespaceChars))
+	return r.trimString(call, false, true)
 }
 
 func (r *Runtime) stringproto_trimStart(call FunctionCall) Value {
+	return r.trimString(call, true, false)
+}
+
+func (r *Runtime) trimString(call FunctionCall, left, right bool) Value {
 	r.checkObjectCoercible(call.This)
 	s := call.This.toString()
+	a, u := devirtualizeString(s)
+	if u == nil {
+		if left {
+			a = asciiString(strings.TrimLeft(string(a), WhitespaceChars))
+		}
+		if right {
+			a = asciiString(strings.TrimRight(string(a), WhitespaceChars))
+		}
+		return a
+	}
 
-	// TODO handle invalid UTF-16
-	return newStringValue(strings.TrimLeft(s.String(), parser.WhitespaceChars))
+	start, end := 0, u.Length()
+	if left {
+		for start < end && strings.ContainsRune(WhitespaceChars, rune(u[start+1])) {
+			start++
+		}
+	}
+	if right {
+		for end > start && strings.ContainsRune(WhitespaceChars, rune(u[end])) {
+			end--
+		}
+	}
+	if start == 0 && end == u.Length() {
+		return s
+	}
+	return u.Substring(start, end)
 }
 
 func (r *Runtime) stringproto_substr(call FunctionCall) Value {
@@ -1185,7 +1210,12 @@ func (r *Runtime) stringIterProto_next(call FunctionCall) Value {
 func (r *Runtime) createStringIterProto(val *Object) objectImpl {
 	o := newBaseObjectObj(val, r.getIteratorPrototype(), classObject)
 
-	o._putProp("next", r.newNativeFunc(r.stringIterProto_next, "next", 0), true, false, true)
+	o._putProp("next", r.newIteratorNextFunc(r.stringIterProto_next, 0, func(iterator *Object) func(Value) (Value, bool) {
+		if i, ok := iterator.self.(*stringIterObject); ok {
+			return i.nextResult
+		}
+		return nil
+	}), true, false, true)
 	o._putSym(SymToStringTag, valueProp(asciiString(classStringIterator), false, false, true))
 
 	return o

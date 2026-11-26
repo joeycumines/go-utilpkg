@@ -1,16 +1,11 @@
 package goja
 
 import (
-	"errors"
 	"fmt"
-	"regexp"
-	"regexp/syntax"
 	"strings"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
-
-	"github.com/joeycumines/goja/parser"
 )
 
 func (r *Runtime) newRegexpObject(proto *Object) *regexpObject {
@@ -188,7 +183,6 @@ func compileRegexpFromValueString(patternStr String, flags string) (*regexpPatte
 
 func compileRegexp(patternStr, flags string) (p *regexpPattern, err error) {
 	var global, ignoreCase, multiline, dotAll, sticky, unicode bool
-	var wrapper *regexpWrapper
 	var wrapper2 *regexp2Wrapper
 
 	if flags != "" {
@@ -245,50 +239,14 @@ func compileRegexp(patternStr, flags string) (p *regexpPattern, err error) {
 		patternStr = convertRegexpToUtf16(patternStr)
 	}
 
-	re2Str, err := parser.TransformRegExp(patternStr, dotAll, unicode)
-	if err == nil {
-		re2flags := ""
-		if multiline {
-			re2flags += "m"
-		}
-		if dotAll {
-			re2flags += "s"
-		}
-		if ignoreCase {
-			re2flags += "i"
-		}
-		if len(re2flags) > 0 {
-			re2Str = fmt.Sprintf("(?%s:%s)", re2flags, re2Str)
-		}
-
-		pattern, err1 := regexp.Compile(re2Str)
-		if err1 != nil {
-			var syntaxError *syntax.Error
-			if !errors.As(err1, &syntaxError) || syntaxError.Code != syntax.ErrInvalidRepeatSize {
-				err = fmt.Errorf("Invalid regular expression (re2): %s (%v)", re2Str, err1)
-				return
-			}
-		} else {
-			wrapper = (*regexpWrapper)(pattern)
-		}
-	} else {
-		var incompat parser.RegexpErrorIncompatible
-		if !errors.As(err, &incompat) {
-			return
-		}
-	}
-
-	if wrapper == nil {
-		wrapper2, err = compileRegexp2(patternStr, multiline, dotAll, ignoreCase, unicode)
-		if err != nil {
-			err = fmt.Errorf("Invalid regular expression (regexp2): %s (%v)", patternStr, err)
-			return
-		}
+	wrapper2, err = compileRegexp2(patternStr, multiline, dotAll, ignoreCase, unicode)
+	if err != nil {
+		err = fmt.Errorf("Invalid regular expression (regexp2): %s (%v)", patternStr, err)
+		return
 	}
 
 	p = &regexpPattern{
 		src:            patternStr,
-		regexpWrapper:  wrapper,
 		regexp2Wrapper: wrapper2,
 		global:         global,
 		ignoreCase:     ignoreCase,
@@ -303,7 +261,7 @@ func compileRegexp(patternStr, flags string) (p *regexpPattern, err error) {
 func (r *Runtime) _newRegExp(patternStr String, flags string, proto *Object) *regexpObject {
 	pattern, err := compileRegexpFromValueString(patternStr, flags)
 	if err != nil {
-		panic(r.newSyntaxError(err.Error(), -1))
+		panic(r.newSyntaxError(err.Error()))
 	}
 	return r.newRegExpp(pattern, patternStr, proto)
 }
@@ -463,7 +421,7 @@ func (r *Runtime) regexpproto_compile(call FunctionCall) Value {
 		}
 		pattern, err = compileRegexpFromValueString(source, flags)
 		if err != nil {
-			panic(r.newSyntaxError(err.Error(), -1))
+			panic(r.newSyntaxError(err.Error()))
 		}
 		this.pattern = pattern
 		this.source = source
@@ -918,19 +876,19 @@ func regExpExec(r *Object, s String) Value {
 	panic(r.runtime.NewTypeError("no RegExpMatcher internal slot"))
 }
 
-func (ri *regExpStringIterObject) next() (v Value) {
+func (ri *regExpStringIterObject) nextResult(Value) (Value, bool) {
 	if ri.done {
-		return ri.val.runtime.createIterResultObject(_undefined, true)
+		return _undefined, false
 	}
 
 	match := regExpExec(ri.matcher, ri.s)
 	if IsNull(match) {
 		ri.done = true
-		return ri.val.runtime.createIterResultObject(_undefined, true)
+		return _undefined, false
 	}
 	if !ri.global {
 		ri.done = true
-		return ri.val.runtime.createIterResultObject(match, false)
+		return match, true
 	}
 
 	matchStr := nilSafe(ri.val.runtime.toObject(match).self.getIdx(valueInt(0), nil)).toString()
@@ -938,7 +896,12 @@ func (ri *regExpStringIterObject) next() (v Value) {
 		thisIndex := toLength(ri.matcher.self.getStr("lastIndex", nil))
 		ri.matcher.self.setOwnStr("lastIndex", valueInt(advanceStringIndex64(ri.s, thisIndex, ri.fullUnicode)), true)
 	}
-	return ri.val.runtime.createIterResultObject(match, false)
+	return match, true
+}
+
+func (ri *regExpStringIterObject) next() (v Value) {
+	value, valid := ri.nextResult(nil)
+	return ri.val.runtime.createIterResultObject(value, !valid)
 }
 
 func (r *Runtime) regexpproto_stdSearch(call FunctionCall) Value {
@@ -1102,7 +1065,7 @@ func (r *Runtime) regexpproto_stdSplitter(call FunctionCall) Value {
 	for _, result := range results {
 		if result.indexes[0] == result.indexes[1] {
 			// FIXME Ugh, this is a hack
-			if result.indexes[0] == 0 || result.indexes[0] == targetLength {
+			if result.indexes[0] == 0 || result.indexes[0] == targetLength || result.indexes[0] == lastIndex {
 				continue
 			}
 		}
@@ -1348,7 +1311,12 @@ func (r *Runtime) regExpStringIteratorProto_next(call FunctionCall) Value {
 func (r *Runtime) createRegExpStringIteratorPrototype(val *Object) objectImpl {
 	o := newBaseObjectObj(val, r.getIteratorPrototype(), classObject)
 
-	o._putProp("next", r.newNativeFunc(r.regExpStringIteratorProto_next, "next", 0), true, false, true)
+	o._putProp("next", r.newIteratorNextFunc(r.regExpStringIteratorProto_next, 0, func(iterator *Object) func(Value) (Value, bool) {
+		if i, ok := iterator.self.(*regExpStringIterObject); ok {
+			return i.nextResult
+		}
+		return nil
+	}), true, false, true)
 	o._putSym(SymToStringTag, valueProp(asciiString(classRegExpStringIterator), false, false, true))
 
 	return o

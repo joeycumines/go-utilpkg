@@ -37,34 +37,6 @@ var (
 		"test/built-ins/Date/prototype/toISOString/15.9.5.43-0-9.js":  true,
 		"test/built-ins/Date/prototype/toISOString/15.9.5.43-0-10.js": true,
 
-		// floating point date calculations
-		"test/built-ins/Date/UTC/fp-evaluation-order.js": true,
-
-		// quantifier integer limit in regexp
-		"test/built-ins/RegExp/quantifier-integer-limit.js": true,
-
-		// restricted unicode regexp syntax
-		"test/built-ins/RegExp/unicode_restricted_octal_escape.js":                   true,
-		"test/built-ins/RegExp/unicode_restricted_incomplete_quantifier.js":          true,
-		"test/built-ins/RegExp/unicode_restricted_identity_escape_x.js":              true,
-		"test/built-ins/RegExp/unicode_restricted_identity_escape_u.js":              true,
-		"test/built-ins/RegExp/unicode_restricted_identity_escape_alpha.js":          true,
-		"test/built-ins/RegExp/unicode_restricted_identity_escape.js":                true,
-		"test/built-ins/RegExp/unicode_restricted_brackets.js":                       true,
-		"test/built-ins/RegExp/unicode_restricted_character_class_escape.js":         true,
-		"test/annexB/built-ins/RegExp/prototype/compile/pattern-string-invalid-u.js": true,
-
-		// Because goja parser works in UTF-8 it is not possible to pass strings containing invalid UTF-16 code points.
-		// This is mitigated by escaping them as \uXXXX, however because of this the RegExp source becomes
-		// `\uXXXX` instead of `<the actual UTF-16 code point of XXXX>`.
-		// The resulting RegExp will work exactly the same, but it causes these two tests to fail.
-		"test/annexB/built-ins/RegExp/RegExp-leading-escape-BMP.js":  true,
-		"test/annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js": true,
-		"test/language/literals/regexp/S7.8.5_A1.4_T2.js":            true,
-		"test/language/literals/regexp/S7.8.5_A1.1_T2.js":            true,
-		"test/language/literals/regexp/S7.8.5_A2.1_T2.js":            true,
-		"test/language/literals/regexp/S7.8.5_A2.4_T2.js":            true,
-
 		// async generator
 		"test/language/expressions/optional-chaining/member-expression.js":                                                                            true,
 		"test/language/expressions/class/elements/same-line-async-method-rs-static-async-generator-method-privatename-identifier-alt.js":              true,
@@ -100,20 +72,29 @@ var (
 		"test/language/expressions/class/elements/after-same-line-gen-rs-static-async-generator-method-privatename-identifier.js":                     true,
 		"test/language/expressions/class/elements/after-same-line-gen-rs-static-async-generator-method-privatename-identifier-alt.js":                 true,
 
-		// unicode full case folding
-		"test/built-ins/RegExp/unicode_full_case_folding.js": true,
-
 		// FIXME bugs
 
-		// Left-hand side as a CoverParenthesizedExpression
-		"test/language/expressions/assignment/fn-name-lhs-cover.js": true,
+		// quantifier integer limit in regexp
+		"test/built-ins/RegExp/quantifier-integer-limit.js": true,
 
-		// Character \ missing from character class [\c]
-		"test/annexB/built-ins/RegExp/RegExp-invalid-control-escape-character-class.js": true,
-		"test/annexB/built-ins/RegExp/RegExp-control-escape-russian-letter.js":          true,
+		// restricted Unicode regexp syntax
+		"test/built-ins/RegExp/unicode_restricted_octal_escape.js":                   true, // fixed in regexp2 master
+		"test/built-ins/RegExp/unicode_restricted_incomplete_quantifier.js":          true,
+		"test/built-ins/RegExp/unicode_restricted_identity_escape_alpha.js":          true,
+		"test/built-ins/RegExp/unicode_restricted_identity_escape.js":                true,
+		"test/built-ins/RegExp/unicode_restricted_brackets.js":                       true,
+		"test/annexB/built-ins/RegExp/prototype/compile/pattern-string-invalid-u.js": true,
 
-		"test/built-ins/RegExp/nullable-quantifier.js":               true,
-		"test/built-ins/RegExp/lookahead-quantifier-match-groups.js": true,
+		// Because regexp2 compiler works in UTF-8 it is not possible to pass strings containing lone surrogates.
+		// This is mitigated by escaping them as \uXXXX, however because of this the RegExp source becomes
+		// `\uXXXX` instead of `<the actual UTF-16 code unit of XXXX>`.
+		// The resulting RegExp will work exactly the same, but it causes these tests to fail.
+		"test/annexB/built-ins/RegExp/RegExp-leading-escape-BMP.js":  true,
+		"test/annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js": true,
+		"test/language/literals/regexp/S7.8.5_A1.4_T2.js":            true,
+		"test/language/literals/regexp/S7.8.5_A1.1_T2.js":            true,
+		"test/language/literals/regexp/S7.8.5_A2.1_T2.js":            true,
+		"test/language/literals/regexp/S7.8.5_A2.4_T2.js":            true,
 
 		// RegExp CharacterClassEscapes
 		"test/built-ins/RegExp/CharacterClassEscapes/character-class-word-class-escape-positive-cases.js":           true,
@@ -129,6 +110,8 @@ var (
 		"test/built-ins/RegExp/CharacterClassEscapes/character-class-digit-class-escape-negative-cases.js":          true,
 		"test/built-ins/RegExp/CharacterClassEscapes/character-class-non-whitespace-class-escape-positive-cases.js": true,
 
+		"test/language/literals/regexp/named-groups/invalid-identity-escape-in-capture-u.js": true,
+
 		// JSON (reviver)
 		"test/built-ins/JSON/rawJSON/bigint-raw-json-can-be-stringified.js":         true,
 		"test/built-ins/JSON/parse/reviver-forward-modifies-object.js":              true,
@@ -142,14 +125,6 @@ var (
 		"test/language/module-code/ambiguous-export-bindings/namespace-unambiguous-if-import-star-as-and-export.js":                         true,
 		"test/language/module-code/top-level-await/pending-async-dep-from-cycle.js":                                                         true,
 		"test/language/module-code/top-level-await/module-graphs-does-not-hang.js":                                                          true,
-
-		// Duplicate group name and Go regex engine
-		"test/language/literals/regexp/named-groups/invalid-duplicate-groupspecifier.js":     true,
-		"test/language/literals/regexp/named-groups/invalid-duplicate-groupspecifier-2.js":   true,
-		"test/language/literals/regexp/named-groups/invalid-duplicate-groupspecifier-u.js":   true,
-		"test/language/literals/regexp/named-groups/invalid-duplicate-groupspecifier-2-u.js": true,
-
-		"test/language/literals/regexp/named-groups/invalid-identity-escape-in-capture-u.js": true,
 	}
 
 	featuresBlackList = []string{
@@ -224,6 +199,9 @@ func init() {
 				skip(
 					"test/language/identifiers/start-unicode-15.1.",
 					"test/language/identifiers/part-unicode-15.1.",
+
+					// simple case folding mappings added in Unicode 15.1
+					"test/built-ins/RegExp/unicode_full_case_folding.js",
 				)
 			}
 		}
@@ -301,6 +279,10 @@ type tc39TestCtx struct {
 	sabStub      *Program
 	//lint:ignore U1000 Only used with race
 	testQueue []tc39Test
+
+	// externalPromiseJobs enables a PromiseJobEnqueuer drained via RunPromiseJob
+	// after each RunProgram.
+	externalPromiseJobs bool
 }
 
 type TC39MetaNegative struct {
@@ -411,6 +393,16 @@ func (ctx *tc39TestCtx) runTC39Test(name, src string, meta *tc39Meta, t testing.
 		}
 	}()
 	vm := New()
+
+	// When set, install a PromiseJobEnqueuer and drain via RunPromiseJob after
+	// each RunProgram.
+	var drain func() error
+	if ctx.externalPromiseJobs {
+		runner := &externalJobRunner{vm: vm}
+		vm.SetPromiseJobEnqueuer(runner.enqueue)
+		drain = runner.drain
+	}
+
 	_262 := vm.NewObject()
 	_262.Set("detachArrayBuffer", ctx.detachArrayBuffer)
 	_262.Set("createRealm", ctx.throwIgnorableTestError)
@@ -425,10 +417,13 @@ func (ctx *tc39TestCtx) runTC39Test(name, src string, meta *tc39Meta, t testing.
 	vm.Set("$262", _262)
 	vm.Set("IgnorableTestError", ignorableTestError)
 	vm.RunProgram(ctx.sabStub)
+	if drain != nil {
+		drain()
+	}
 	var out []string
 	async := meta.hasFlag("async")
 	if async {
-		err := ctx.runFile(ctx.base, path.Join("harness", "doneprintHandle.js"), vm)
+		err := ctx.runFile(ctx.base, path.Join("harness", "doneprintHandle.js"), vm, drain)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -439,7 +434,7 @@ func (ctx *tc39TestCtx) runTC39Test(name, src string, meta *tc39Meta, t testing.
 		vm.Set("print", t.Log)
 	}
 
-	err, early := ctx.runTC39Script(name, src, meta.Includes, vm)
+	err, early := ctx.runTC39Script(name, src, meta.Includes, vm, drain)
 
 	if err != nil {
 		if meta.Negative.Type == "" {
@@ -614,30 +609,36 @@ func (ctx *tc39TestCtx) compile(base, name string) (*Program, error) {
 
 	return prg, nil
 }
-
-func (ctx *tc39TestCtx) runFile(base, name string, vm *Runtime) error {
+func (ctx *tc39TestCtx) runFile(base, name string, vm *Runtime, drain func() error) error {
 	prg, err := ctx.compile(base, name)
 	if err != nil {
 		return err
 	}
+
 	_, err = vm.RunProgram(prg)
-	return err
+	if err != nil {
+		return err
+	}
+	if drain != nil {
+		return drain()
+	}
+	return nil
 }
 
-func (ctx *tc39TestCtx) runTC39Script(name, src string, includes []string, vm *Runtime) (err error, early bool) {
+func (ctx *tc39TestCtx) runTC39Script(name, src string, includes []string, vm *Runtime, drain func() error) (err error, early bool) {
 	early = true
-	err = ctx.runFile(ctx.base, path.Join("harness", "assert.js"), vm)
+	err = ctx.runFile(ctx.base, path.Join("harness", "assert.js"), vm, drain)
 	if err != nil {
 		return
 	}
 
-	err = ctx.runFile(ctx.base, path.Join("harness", "sta.js"), vm)
+	err = ctx.runFile(ctx.base, path.Join("harness", "sta.js"), vm, drain)
 	if err != nil {
 		return
 	}
 
 	for _, include := range includes {
-		err = ctx.runFile(ctx.base, path.Join("harness", include), vm)
+		err = ctx.runFile(ctx.base, path.Join("harness", include), vm, drain)
 		if err != nil {
 			return
 		}
@@ -652,6 +653,12 @@ func (ctx *tc39TestCtx) runTC39Script(name, src string, includes []string, vm *R
 
 	early = false
 	_, err = vm.RunProgram(p)
+	if err != nil {
+		return
+	}
+	if drain != nil {
+		err = drain()
+	}
 
 	return
 }
@@ -681,6 +688,39 @@ func (ctx *tc39TestCtx) runTC39Tests(name string) {
 
 }
 
+// runAllTC39Tests runs the test262 directories shared by all run modes.
+func (ctx *tc39TestCtx) runAllTC39Tests() {
+	ctx.runTC39Tests("test/language")
+	ctx.runTC39Tests("test/built-ins")
+	ctx.runTC39Tests("test/annexB/built-ins/Date")
+	ctx.runTC39Tests("test/annexB/built-ins/Function")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/anchor")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/big")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/blink")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/bold")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/fixed")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/fontcolor")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/fontsize")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/italics")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/link")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/small")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/strike")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/sub")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/substr")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/sup")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/trimLeft")
+	ctx.runTC39Tests("test/annexB/built-ins/String/prototype/trimRight")
+	ctx.runTC39Tests("test/annexB/built-ins/escape")
+	ctx.runTC39Tests("test/annexB/built-ins/unescape")
+	ctx.runTC39Tests("test/annexB/built-ins/RegExp")
+	ctx.runTC39Tests("test/annexB/language/comments")
+	ctx.runTC39Tests("test/annexB/language/literals")
+	ctx.runTC39Tests("test/annexB/language/statements/for-in")
+	ctx.runTC39Tests("test/annexB/language/statements/labeled")
+	ctx.runTC39Tests("test/annexB/language/statements/try")
+
+}
+
 func TestTC39(t *testing.T) {
 	if testing.Short() {
 		t.Skip()
@@ -699,31 +739,7 @@ func TestTC39(t *testing.T) {
 	t.Run("tc39", func(t *testing.T) {
 		ctx.t = t
 		//ctx.runTC39File("test/language/types/number/8.5.1.js", t)
-		ctx.runTC39Tests("test/language")
-		ctx.runTC39Tests("test/built-ins")
-		ctx.runTC39Tests("test/annexB/built-ins/Date")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/anchor")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/big")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/blink")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/bold")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/fixed")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/fontcolor")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/fontsize")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/italics")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/link")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/small")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/strike")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/sub")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/substr")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/sup")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/trimLeft")
-		ctx.runTC39Tests("test/annexB/built-ins/String/prototype/trimRight")
-		ctx.runTC39Tests("test/annexB/built-ins/escape")
-		ctx.runTC39Tests("test/annexB/built-ins/unescape")
-		ctx.runTC39Tests("test/annexB/built-ins/RegExp")
-		ctx.runTC39Tests("test/annexB/language/comments")
-		ctx.runTC39Tests("test/annexB/language/statements/try")
-
+		ctx.runAllTC39Tests()
 		ctx.flush()
 	})
 

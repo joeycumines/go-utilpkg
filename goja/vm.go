@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"math/bits"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +17,9 @@ import (
 
 const (
 	maxInt = 1 << 53
+
+	// maxBigIntBits is the largest BigInt size in bits, as in node. Only bigIntShift checks it.
+	maxBigIntBits = 1 << 30
 
 	tryPanicMarker = -2
 )
@@ -751,6 +756,12 @@ func (vm *vm) init() {
 }
 
 func (vm *vm) halted() bool {
+	if vm.prg == nil {
+		// A nil program means there is no JS program to execute. This is used
+		// during native calls, after a generator has returned, and after the
+		// top-level program has finished.
+		return true
+	}
 	pc := vm.pc
 	return pc < 0 || pc >= len(vm.prg.code)
 }
@@ -2002,6 +2013,23 @@ func (_bnot) exec(vm *vm) {
 	vm.pc++
 }
 
+// bigIntShift returns x << n, or x >> -n if n is negative. It panics with a
+// RangeError if the result of a left shift has more than maxBigIntBits bits.
+func bigIntShift(x, n *big.Int) *big.Int {
+	k := new(big.Int).Abs(n)
+	// x << n has x.BitLen()+n bits.
+	if n.Sign() > 0 && x.Sign() != 0 && (!k.IsInt64() || k.Int64() > maxBigIntBits-int64(x.BitLen())) {
+		panic(rangeError("Maximum BigInt size exceeded"))
+	}
+	if k.BitLen() > bits.UintSize {
+		return new(big.Int).Rsh(x, math.MaxUint)
+	}
+	if n.Sign() < 0 {
+		return new(big.Int).Rsh(x, uint(k.Uint64()))
+	}
+	return new(big.Int).Lsh(x, uint(k.Uint64()))
+}
+
 type _sal struct{}
 
 var sal _sal
@@ -2013,12 +2041,7 @@ func (_sal) exec(vm *vm) {
 
 	if left, ok := left.(*valueBigInt); ok {
 		if right, ok := right.(*valueBigInt); ok {
-			n := uint((*big.Int)(right).Uint64())
-			if (*big.Int)(right).Sign() < 0 {
-				result = (*valueBigInt)(new(big.Int).Rsh((*big.Int)(left), n))
-			} else {
-				result = (*valueBigInt)(new(big.Int).Lsh((*big.Int)(left), n))
-			}
+			result = (*valueBigInt)(bigIntShift((*big.Int)(left), (*big.Int)(right)))
 			goto end
 		}
 		panic(errMixBigIntType)
@@ -2044,12 +2067,7 @@ func (_sar) exec(vm *vm) {
 
 	if left, ok := left.(*valueBigInt); ok {
 		if right, ok := right.(*valueBigInt); ok {
-			n := uint((*big.Int)(right).Uint64())
-			if (*big.Int)(right).Sign() < 0 {
-				result = (*valueBigInt)(new(big.Int).Lsh((*big.Int)(left), n))
-			} else {
-				result = (*valueBigInt)(new(big.Int).Rsh((*big.Int)(left), n))
-			}
+			result = (*valueBigInt)(bigIntShift((*big.Int)(left), new(big.Int).Neg((*big.Int)(right))))
 			goto end
 		}
 		panic(errMixBigIntType)
@@ -5701,6 +5719,15 @@ func (n concatStrings) exec(vm *vm) {
 				strs[i] = asciiString(s.s)
 				length += len(s.s)
 			}
+		case *concatString:
+			flat := s.flatten()
+			strs[i] = flat
+			if _, ok := flat.(asciiString); ok {
+				length += flat.Length()
+			} else {
+				length += flat.Length()
+				allAscii = false
+			}
 		default:
 			panic(unknownStringTypeErr(s))
 		}
@@ -5709,7 +5736,7 @@ func (n concatStrings) exec(vm *vm) {
 	vm.sp -= int(n) - 1
 	if allAscii {
 		var buf strings.Builder
-		buf.Grow(length)
+		buf.Grow(toStringLen(length))
 		for _, s := range strs {
 			buf.WriteString(string(s.(asciiString)))
 		}
@@ -6277,6 +6304,15 @@ func (vm *vm) exceptionFromValue(x interface{}) *Exception {
 	case syntaxError:
 		ex = &Exception{
 			val: vm.r.newError(vm.r.getSyntaxError(), string(x1)),
+		}
+	case runtime.Error:
+		msg := x1.Error()
+		if strings.Contains(msg, "makeslice: ") {
+			ex = &Exception{
+				val: vm.r.newError(vm.r.getRangeError(), "Invalid array or string length"),
+			}
+		} else {
+			return nil
 		}
 	default:
 		/*

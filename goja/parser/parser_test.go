@@ -2,15 +2,17 @@ package parser
 
 import (
 	"errors"
+	"math"
 	"math/big"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/dop251/goja/ast"
-	"github.com/dop251/goja/file"
-	"github.com/dop251/goja/token"
-	"github.com/dop251/goja/unistring"
+	"github.com/joeycumines/goja/ast"
+	"github.com/joeycumines/goja/file"
+	"github.com/joeycumines/goja/token"
+	"github.com/joeycumines/goja/unistring"
 )
 
 func firstErr(err error) error {
@@ -52,7 +54,7 @@ func TestParseFile(t *testing.T) {
 		is(err, nil)
 
 		_, err = ParseFile(nil, "", `/(?!def)abc/; return`, IgnoreRegExpErrors)
-		is(err, "(anonymous): Line 1:15 Illegal return statement")
+		is(err.Error(), "(anonymous): Line 1:15 Illegal return statement")
 	})
 }
 
@@ -60,7 +62,12 @@ func TestParseFunction(t *testing.T) {
 	tt(t, func() {
 		test := func(prm, bdy string, expect interface{}) *ast.FunctionLiteral {
 			function, err := ParseFunction(prm, bdy)
-			is(firstErr(err), expect)
+			e1 := firstErr(err)
+			if e1 == nil {
+				is(nil, expect)
+			} else {
+				is(e1.Error(), expect)
+			}
 			return function
 		}
 
@@ -85,7 +92,12 @@ func TestParserErr(t *testing.T) {
 		test := func(input string, expect interface{}) (*ast.Program, *_parser) {
 			parser := newParser("", input)
 			program, err := parser.parse()
-			is(firstErr(err), expect)
+			e1 := firstErr(err)
+			if e1 == nil {
+				is(nil, expect)
+			} else {
+				is(e1.Error(), expect)
+			}
 			return program, parser
 		}
 
@@ -538,6 +550,8 @@ func TestParserErr(t *testing.T) {
 		test(`for (({a}) of []);`, "(anonymous): Line 1:1 Invalid left-hand side in for-in or for-of")
 		test(`for (([a]) in {});`, "(anonymous): Line 1:1 Invalid left-hand side in for-in or for-of")
 		test(`for (({a}) in {});`, "(anonymous): Line 1:1 Invalid left-hand side in for-in or for-of")
+		test(`for ((a = 1) of []);`, "(anonymous): Line 1:1 Invalid left-hand side in for-in or for-of")
+		test(`for ((a = 1) in {});`, "(anonymous): Line 1:1 Invalid left-hand side in for-in or for-of")
 		test(`for ([a] of []); for ({a} of []); for ((a) in {}); for ((a.b) of []);`, nil)
 		test(`[(a) = 1, ((b)) = 2, (c.d) = 3, (e)] = []`, nil)
 		test(`({x: (a) = 1, y: (b.c)} = {})`, nil)
@@ -559,6 +573,89 @@ func TestParserErr(t *testing.T) {
 		test(`({x: (a = 1)}) => 1`, "(anonymous): Line 1:7 Invalid destructuring assignment target")
 		test(`function f({x: ([a])}) {}`, "(anonymous): Line 1:17 Invalid destructuring assignment target")
 		test(`({x: ({a})}) => 1`, "(anonymous): Line 1:7 Invalid destructuring assignment target")
+		// Parenthesized binding identifiers, default targets and rests are invalid too.
+		test(`var {x: (a)} = {};`, "(anonymous): Line 1:10 Invalid destructuring assignment target")
+		test(`var {x: (a) = 1} = {};`, "(anonymous): Line 1:10 Invalid destructuring assignment target")
+		test(`function f({x: (a)}) {}`, "(anonymous): Line 1:17 Invalid destructuring assignment target")
+		test(`function f([(a)]) {}`, "(anonymous): Line 1:14 Invalid destructuring assignment target")
+		test(`var [(a)] = [];`, "(anonymous): Line 1:7 Invalid destructuring assignment target")
+		test(`var [[(a)]] = [[1]];`, "(anonymous): Line 1:8 Invalid destructuring assignment target")
+		test(`var [(a) = 1] = [];`, "(anonymous): Line 1:7 Invalid destructuring assignment target")
+		test(`try {} catch ([(a)]) {}`, "(anonymous): Line 1:17 Invalid destructuring assignment target")
+		test(`var f = ({x: (a)}) => 1;`, "(anonymous): Line 1:15 Invalid destructuring assignment target")
+		test(`var f = ([(a)]) => 1;`, "(anonymous): Line 1:12 Invalid destructuring assignment target")
+		test(`for (var {x: (a)} of []);`, "(anonymous): Line 1:15 Invalid destructuring assignment target")
+		test(`function f({...(a)}) {}`, "(anonymous): Line 1:17 Invalid destructuring assignment target")
+		test(`function f([...(a)]) {}`, "(anonymous): Line 1:17 Invalid destructuring assignment target")
+		test(`var [...([a])] = [];`, "(anonymous): Line 1:10 Invalid destructuring assignment target")
+		test(`var [...({a})] = [];`, "(anonymous): Line 1:10 Invalid destructuring assignment target")
+		// Array binding elements are binding targets, not assignment targets.
+		test(`var [a.b] = [];`, "(anonymous): Line 1:6 Invalid destructuring binding target")
+		test(`var [(a.b)] = [];`, "(anonymous): Line 1:7 Invalid destructuring binding target")
+		test(`var [a.b = 1] = [];`, "(anonymous): Line 1:6 Invalid destructuring binding target")
+		test(`function f([a.b]) {}`, "(anonymous): Line 1:13 Invalid destructuring binding target")
+		test(`var f = ([a.b]) => 1;`, "(anonymous): Line 1:11 Invalid destructuring binding target")
+		// Default initializers may be parenthesized; nested binding patterns are fine.
+		test(`var {x: a = (b)} = {};`, nil)
+		test(`var [a = (b)] = [];`, nil)
+		test(`var [[a]] = [[1]];`, nil)
+		test(`var [...[a]] = [[1]];`, nil)
+		test(`var [...{x: a}] = [{x: 1}];`, nil)
+		// Extra parentheses around arrow parameters are not valid binding identifiers.
+		test(`var f = ((a)) => a;`, "(anonymous): Line 1:11 Invalid destructuring assignment target")
+		test(`var f = ((x, y)) => 1;`, "(anonymous): Line 1:11 Invalid destructuring binding target")
+		test(`var f = (x, y) => x;`, nil)
+		// Arrow parameter lists are parsed once and reinterpreted as bindings.
+		test(`var f = (a,) => a;`, nil)
+		test(`var f = (a, b,) => a;`, nil)
+		test(`var f = (...a) => a;`, nil)
+		test(`var f = (...[a, b]) => a;`, nil)
+		test(`var f = async (a,) => a;`, nil)
+		test(`var f = async (...[a]) => a;`, nil)
+		test(`var f = (...a,) => a;`, "(anonymous): Line 1:14 Unexpected token ,")
+		test(`var f = async (...a,) => a;`, "(anonymous): Line 1:20 Unexpected token ,")
+		// await/yield are errors in (potential) arrow parameters, but not in
+		// parenthesized expressions that turn out not to be arrow heads.
+		test(`async function f() { return (x = await 1) => x; }`, "(anonymous): Line 1:34 Illegal await-expression in formal parameters of async function")
+		test(`async function f() { return async (x = await 1) => x; }`, "(anonymous): Line 1:40 Illegal await-expression in formal parameters of async function")
+		test(`function* g() { return (x = yield 1) => x; }`, "(anonymous): Line 1:29 Yield expression not allowed in formal parameter")
+		test(`(function*() { ({ *method(x = yield) {} }); })`, "(anonymous): Line 1:31 Yield expression not allowed in formal parameter")
+		test(`var f = async (await) => 1;`, "(anonymous): Line 1:16 Unexpected token await")
+		test(`var f = async ({await}) => 1;`, "(anonymous): Line 1:17 Unexpected token await")
+		test(`var f = async (x = await) => 1;`, "(anonymous): Line 1:20 Unexpected token await")
+		test(`async function f() { return (x = await 1); }`, nil)
+		test(`function* g() { return (x = yield 1); }`, nil)
+		test(`var f = async (yield) => 1;`, nil)
+		test(`var f = async (a = () => await) => 1;`, nil)
+		test(`var f = async ({await: x}) => 1;`, nil)
+		// Findings from a non-arrow cover context must survive into an enclosing
+		// arrow head.
+		test(`var f = async (a = (await)) => 1;`, "(anonymous): Line 1:21 Unexpected token await")
+		test(`var f = async (a = ((await))) => 1;`, "(anonymous): Line 1:22 Unexpected token await")
+		test(`function* g() { return (a = (yield)) => a; }`, "(anonymous): Line 1:30 Yield expression not allowed in formal parameter")
+		test(`function* g() { return (a = ((yield))) => a; }`, "(anonymous): Line 1:31 Yield expression not allowed in formal parameter")
+		test(`async function f() { return (a = (await 1)) => a; }`, "(anonymous): Line 1:35 Illegal await-expression in formal parameters of async function")
+		// Without the enclosing arrow, the same nested covers are plain expressions.
+		test(`var x = async(a = (await));`, nil)
+		test(`function* g() { return (a = (yield)); }`, nil)
+		test(`async function f() { return (a = (await 1)); }`, nil)
+		// The yield operand is decided by looking at the next token, without
+		// backtracking.
+		test(`function* g() { return f(yield); }`, nil)
+		test(`function* g() { return [yield]; }`, nil)
+		test(`function* g() { return {x: yield}; }`, nil)
+		test(`function* g() { return yield, 1; }`, nil)
+		test(`function* g() { return x ? yield : y; }`, nil)
+		test(`function* g() { return yield* [1]; }`, nil)
+		test("function* g() { return yield*\n[1]; }", nil)
+		test(`function* g() { return yield; }`, nil)
+		test("function* g() { return yield\n1; }", nil)
+		test(`function* g() { return yield* ; }`, "(anonymous): Line 1:31 Unexpected token ;")
+		// 'async of' in a for-await head.
+		test(`async function f() { for await (async of []) {} }`, nil)
+		test(`async function f() { for await (async.x of []) {} }`, nil)
+		test(`async function f() { for await ((async) of []) {} }`, nil)
+		test(`async function f() { for await (async(x) of []) {} }`, "(anonymous): Line 1:22 Invalid left-hand side in for-in or for-of")
 		// The marker must survive nested function bodies parsed within the same statement.
 		test(`[(a = 1), b = function(){ var z; }] = []`, "(anonymous): Line 1:3 Invalid destructuring assignment target")
 		// Parenthesized simple targets are still allowed, including in object rest.
@@ -585,7 +682,12 @@ func TestParser(t *testing.T) {
 	tt(t, func() {
 		test := func(source string, chk interface{}) *ast.Program {
 			_, program, err := testParse(source)
-			is(firstErr(err), chk)
+			e1 := firstErr(err)
+			if e1 == nil {
+				is(nil, chk)
+			} else {
+				is(e1.Error(), chk)
+			}
 			return program
 		}
 		test(`new (() => {});`, nil)
@@ -982,7 +1084,7 @@ func TestParser(t *testing.T) {
 		test(`(2 ?? 2) && 3 + 3`, nil)
 		program = test(`a ?? b ?? c`, nil)
 		is(len(program.Body), 1)
-		is(program.Body[0].(*ast.ExpressionStatement).Expression.(*ast.BinaryExpression).Right.(*ast.Identifier).Name, "c")
+		is(program.Body[0].(*ast.ExpressionStatement).Expression.(*ast.BinaryExpression).Right.(*ast.Identifier).Name, unistring.String("c"))
 
 		program = test(`
 		class C {
@@ -1056,22 +1158,22 @@ func Test_parseStringLiteral(t *testing.T) {
 
 		test("'1(\\\\d+)'", "1(\\d+)")
 
-		test("'\\u2029'", "\u2029")
+		test("'\\u2029'", unistring.NewFromString("\u2029"))
 
-		test("'abc\\uFFFFabc'", "abc\uFFFFabc")
+		test("'abc\\uFFFFabc'", unistring.NewFromString("abc\uFFFFabc"))
 
 		test("'[First line \\\nSecond line \\\n Third line\\\n.     ]'",
 			"[First line Second line  Third line.     ]")
 
 		test("'\\u007a\\x79\\u000a\\x78'", "zy\nx")
 
-		test("'\\u{7a}\\u{1F600}'", "z\U0001F600")
-		test("'a\\u{10FFFF}b'", "a\U0010FFFFb")
-		test("'\\u{0010FFFF}'", "\U0010FFFF")
+		test("'\\u{7a}\\u{1F600}'", unistring.NewFromString("z\U0001F600"))
+		test("'a\\u{10FFFF}b'", unistring.NewFromString("a\U0010FFFFb"))
+		test("'\\u{0010FFFF}'", unistring.NewFromString("\U0010FFFF"))
 
 		// S7.8.4_A4.2_T3
 		test("'\\a'", "a")
-		test("'\u0410'", "\u0410")
+		test("'\u0410'", unistring.NewFromString("\u0410"))
 
 		// S7.8.4_A5.1_T1
 		test("'\\0'", "\u0000")
@@ -1102,25 +1204,25 @@ func Test_parseStringLiteral(t *testing.T) {
 		test("'\\777'", "?7")
 		test("'\\1777'", "\1777")
 
-		test("'\\\u4e16'", "\u4e16")
+		test("'\\\u4e16'", unistring.NewFromString("\u4e16"))
 
 		// err
-		test = func(have string, want unistring.String) {
+		testErr := func(have string, want string) {
 			parser := newParser("", have)
 			parser.read()
 			parser.read()
 			_, res, _, err := parser.scanString(0, true)
 			is(err, want)
-			is(res, "")
+			is(res, unistring.String(""))
 		}
 
-		test(`"\u"`, `invalid escape: \u: len("") != 4`)
-		test(`"\u0"`, `invalid escape: \u: len("0") != 4`)
-		test(`"\u00"`, `invalid escape: \u: len("00") != 4`)
-		test(`"\u000"`, `invalid escape: \u: len("000") != 4`)
+		testErr(`"\u"`, `invalid escape: \u: len("") != 4`)
+		testErr(`"\u0"`, `invalid escape: \u: len("0") != 4`)
+		testErr(`"\u00"`, `invalid escape: \u: len("00") != 4`)
+		testErr(`"\u000"`, `invalid escape: \u: len("000") != 4`)
 
-		test(`"\x"`, `invalid escape: \x: len("") != 2`)
-		test(`"\x0"`, `invalid escape: \x: len("0") != 2`)
+		testErr(`"\x"`, `invalid escape: \x: len("") != 2`)
+		testErr(`"\x0"`, `invalid escape: \x: len("0") != 2`)
 	})
 }
 
@@ -1161,17 +1263,57 @@ func TestParseStringLiteralSloppy(t *testing.T) {
 	}
 }
 
+func TestNumberLiteralKind(t *testing.T) {
+	tt(t, func() {
+		testKind := func(src string, expect ast.NumberLiteralKind) {
+			_, program, err := testParse(src)
+			is(err, nil)
+			is(len(program.Body), 1)
+			literal, ok := program.Body[0].(*ast.ExpressionStatement).Expression.(*ast.NumberLiteral)
+			is(ok, true)
+			is(literal.Kind, expect)
+		}
+
+		testKind("10", ast.NumberLiteralPlain)
+		testKind("0", ast.NumberLiteralPlain)
+		testKind("0.5", ast.NumberLiteralPlain)
+		testKind("0e1", ast.NumberLiteralPlain)
+		testKind("0x10", ast.NumberLiteralPlain)
+		testKind("0X10", ast.NumberLiteralPlain)
+		testKind("0o17", ast.NumberLiteralPlain)
+		testKind("0b1", ast.NumberLiteralPlain)
+		testKind("1_000", ast.NumberLiteralPlain)
+		testKind(".5", ast.NumberLiteralPlain)
+		testKind("0n", ast.NumberLiteralPlain)
+		testKind("0x1_0n", ast.NumberLiteralPlain)
+
+		testKind("0777", ast.NumberLiteralLegacyOctal)
+		testKind("00", ast.NumberLiteralLegacyOctal)
+		testKind("07777777777777777777777", ast.NumberLiteralLegacyOctal)
+
+		testKind("089", ast.NumberLiteralNonOctalDecimal)
+		testKind("08", ast.NumberLiteralNonOctalDecimal)
+		testKind("08e5", ast.NumberLiteralNonOctalDecimal)
+		testKind("09.5", ast.NumberLiteralNonOctalDecimal)
+		testKind("0778", ast.NumberLiteralNonOctalDecimal)
+		testKind("0899999999999999999999999", ast.NumberLiteralNonOctalDecimal)
+	})
+}
+
 func Test_parseNumberLiteral(t *testing.T) {
 	tt(t, func() {
-		test := func(input string, expect interface{}) {
-			result, err := parseNumberLiteral(input)
+		testKind := func(input string, kind ast.NumberLiteralKind, expect interface{}) {
+			result, err := parseNumberLiteral(input, kind)
 			is(err, nil)
 			is(result, expect)
 		}
 
-		test("0", 0)
+		test := func(input string, expect interface{}) {
+			testKind(input, ast.NumberLiteralPlain, expect)
+		}
+		test("0", int64(0))
 
-		test("0x8000000000000000", float64(9.223372036854776e+18))
+		test("0x8000000000000000", 9.223372036854776e+18)
 
 		test("1n", big.NewInt(1))
 
@@ -1184,6 +1326,76 @@ func Test_parseNumberLiteral(t *testing.T) {
 		var n big.Int
 		n.SetString("0xabcdef0123456789abcdef0123", 0)
 		test("0xabcdef0123456789abcdef0123n", &n)
+
+		test("-0n", big.NewInt(0))
+		test("0o7777777777777777777777777777777777777777777777777777777777777777777777777777", 4.3135914667441024e+68)
+		test("0o777777777777777777777777777777777777777777_7777777777777777777777777777777777", 4.3135914667441024e+68)
+		test("0b1111111111111111111111111111111111111111111111111111111111111111111111", 1.1805916207174113e+21)
+		test("0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", math.Inf(1))
+		// correctly rounded values (round-to-nearest-even of the exact value)
+		test("0xda3878bde71c74ee", 1.5724450855985641e+19)
+		test("0xda38_78bd_e71c_74ee", 1.5724450855985641e+19)
+		test("0o5174451045634_202753554666", 2.4760882153427304e+22)
+		test("0x10000000000001800", 1.844674407370956e+19) // exact tie -> ties to even
+		test("18446744073709551615", 1.8446744073709552e+19)
+		test("184467440_7370955161500000", 1.8446744073709552e+24)
+
+		testKind("0777", ast.NumberLiteralLegacyOctal, int64(511))
+		// legacy octal that doesn't fit into int64 must not be parsed as decimal
+		testKind("07777777777777777777777", ast.NumberLiteralLegacyOctal, 7.378697629483821e+19)
+		testKind("0007777777777777777777777", ast.NumberLiteralLegacyOctal, 7.378697629483821e+19)
+		// group separators between leading zeros must not break the rounding
+		test("0x0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_ffffffffffffffffffffffff", 7.922816251426434e+28)
+		test("0b"+strings.Repeat("0_", 70)+strings.Repeat("1", 65), 3.6893488147419103e+19)
+		test("0o"+strings.Repeat("0_", 22)+strings.Repeat("7", 23), 5.902958103587057e+20)
+	})
+}
+
+func TestParseUint(t *testing.T) {
+	tt(t, func() {
+		test := func(s string, base int, allowUnderscores bool, n uint64, i int, err error) {
+			n1, i1, err1 := ParseUint(s, base, allowUnderscores)
+			is(n1, n)
+			is(i1, i)
+			is(err1, err)
+		}
+
+		test("ff", 16, false, 255, 2, nil)
+		test("1_0", 10, true, 10, 3, nil)
+		test("1_0", 10, false, 1, 1, strconv.ErrSyntax)
+		test("z", 10, false, 0, 0, strconv.ErrSyntax)
+
+		// n*base overflows: n is the value of s[:i].
+		test(strings.Repeat("1", 65), 2, false, 1<<64-1, 64, strconv.ErrRange)
+		// n*base+v overflows: n must still be the value of s[:i].
+		test("11112220022122120101211020120210210211221", 3, false, 6148914691236517205, 40, strconv.ErrRange)
+	})
+}
+
+func TestParseOverflownPow2Radix(t *testing.T) {
+	tt(t, func() {
+		test := func(s string, base int, expect float64) {
+			n, i, err := ParseUint(s, base, true)
+			is(err, strconv.ErrRange)
+			f, err := ParseOverflownPow2Radix(n, s[i:], base, true)
+			is(err, nil)
+			is(f, expect)
+		}
+
+		// All power-of-two radices parseInt treats as exact.
+		test("10000000000000000000000000000000000000000000000000000000000000000", 2, 18446744073709552000.0)
+		test("333333333333333333333333333333333", 4, 73786976294838210000.0)
+		test("377777777777777777777777777", 8, 1.2089258196146292e24)
+		test("c760b46463a0c40d05", 16, 3.677870375570712e21)
+		test("C760B46463A0C40D05", 16, 3.677870375570712e21)
+		test("itaunfap8aa0q", 32, 21809762542452814000.0)
+
+		// Overflow becomes infinity.
+		test(strings.Repeat("f", 300), 16, math.Inf(1))
+
+		// Invalid digits are reported.
+		_, err := ParseOverflownPow2Radix(1<<63, "0z", 16, false)
+		is(err, strconv.ErrSyntax)
 	})
 }
 

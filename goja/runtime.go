@@ -18,10 +18,10 @@ import (
 
 	"golang.org/x/text/collate"
 
-	js_ast "github.com/dop251/goja/ast"
-	"github.com/dop251/goja/file"
-	"github.com/dop251/goja/parser"
-	"github.com/dop251/goja/unistring"
+	js_ast "github.com/joeycumines/goja/ast"
+	"github.com/joeycumines/goja/file"
+	"github.com/joeycumines/goja/parser"
+	"github.com/joeycumines/goja/unistring"
 )
 
 const (
@@ -149,7 +149,6 @@ type global struct {
 	mapAdder      *Object
 	setAdder      *Object
 	setHas        *Object
-	setValues     *Object
 	arrayValues   *Object
 	arrayToString *Object
 
@@ -209,6 +208,21 @@ type Runtime struct {
 
 	promiseRejectionTracker PromiseRejectionTracker
 	asyncContextTracker     AsyncContextTracker
+	promiseJobEnqueuer      PromiseJobEnqueuer
+	leavingAbrupt           bool
+	// abruptLeaves counts completed outermost abrupt cleanups. leave() uses it
+	// to notice a nested cleanup that finished while a hook was running.
+	abruptLeaves uint32
+	// asyncTrackerActive is true while a reaction job's tracker is between
+	// Resumed and Exited. enqueuePromiseJob buffers jobs instead of delivering
+	// them to a synchronous hook during this window.
+	asyncTrackerActive bool
+	// promiseJobQueuePriority is true when r.jobQueue contains jobs buffered
+	// during a tracker scope. Later jobs are appended to the queue to preserve
+	// FIFO with the buffered jobs.
+	promiseJobQueuePriority bool
+
+	intrinsics map[Intrinsic]Value
 
 	// Stack for tracking objects currently being converted to string
 	// to detect and handle circular references
@@ -418,13 +432,16 @@ func (e *Exception) Value() Value {
 	return e.val
 }
 
+// Unwrap returns the original Go error for an exception wrapping a value
+// created by Runtime.NewGoError. It does not inspect JavaScript properties or
+// prototypes, which may invoke user code even after Runtime.Abort.
 func (e *Exception) Unwrap() error {
-	if obj, ok := e.val.(*Object); ok {
-		if obj.runtime.getGoError().self.hasInstance(obj) {
-			if val := obj.Get("value"); val != nil {
-				e1, _ := val.Export().(error)
-				return e1
-			}
+	if e == nil {
+		return nil
+	}
+	if obj, ok := e.val.(*Object); ok && obj != nil {
+		if er, ok := obj.self.(*errorObject); ok {
+			return er.nativeError
 		}
 	}
 	return nil
@@ -558,7 +575,10 @@ func (r *Runtime) NewTypeError(args ...interface{}) *Object {
 
 func (r *Runtime) NewGoError(err error) *Object {
 	e := r.newError(r.getGoError(), err.Error()).(*Object)
-	e.Set("value", err)
+	e.self.(*errorObject).nativeError = err
+	// Construct an own data property without consulting an inherited setter.
+	// Native error construction must remain safe during terminal cleanup.
+	e.self._putProp("value", r.ToValue(err), true, true, true)
 	return e
 }
 
@@ -762,6 +782,28 @@ func (r *Runtime) newNativeFunc(call func(FunctionCall) Value, name unistring.St
 	}
 	v.self = f
 	f.init(name, intToValue(int64(length)))
+	return v
+}
+
+func (r *Runtime) newIteratorNextFunc(call func(FunctionCall) Value, length int64, getNextResult func(*Object) func(Value) (Value, bool)) *Object {
+	v := &Object{runtime: r}
+
+	f := &iteratorNextFunction{
+		nativeFuncObject: nativeFuncObject{
+			baseFuncObject: baseFuncObject{
+				baseObject: baseObject{
+					class:      classFunction,
+					val:        v,
+					extensible: true,
+					prototype:  r.getFunctionPrototype(),
+				},
+			},
+			f: call,
+		},
+		getNextResult: getNextResult,
+	}
+	v.self = f
+	f.init("next", intToValue(length))
 	return v
 }
 
@@ -1103,6 +1145,27 @@ func toInt16(v Value) int16 {
 	return 0
 }
 
+// floatToUint32 implements ECMAScript ToUint32 for float64 values.
+func floatToUint32(f float64) uint32 {
+	b := math.Float64bits(f)
+	exp := int(b>>52&0x7ff) - 1075 // value = mant * 2^exp
+	mant := b&(1<<52-1) | 1<<52
+
+	var r uint64
+	switch {
+	case exp >= 32: // multiple of 2^32; also Inf/NaN (exp = 972)
+		r = 0
+	case exp >= 0:
+		r = mant << uint(exp) // high bits wrap away, low 32 are exact
+	default:
+		r = mant >> uint(-exp) // truncates toward zero; Go gives 0 for shifts >= 64
+	}
+	if int64(b) < 0 {
+		r = -r
+	}
+	return uint32(r)
+}
+
 func toUint16(v Value) uint16 {
 	v = v.ToNumber()
 	if i, ok := v.(valueInt); ok {
@@ -1110,10 +1173,7 @@ func toUint16(v Value) uint16 {
 	}
 
 	if f, ok := v.(valueFloat); ok {
-		f := float64(f)
-		if !math.IsNaN(f) && !math.IsInf(f, 0) {
-			return uint16(int64(f))
-		}
+		return uint16(floatToUint32(float64(f)))
 	}
 	return 0
 }
@@ -1125,10 +1185,7 @@ func toInt32(v Value) int32 {
 	}
 
 	if f, ok := v.(valueFloat); ok {
-		f := float64(f)
-		if !math.IsNaN(f) && !math.IsInf(f, 0) {
-			return int32(int64(f))
-		}
+		return int32(floatToUint32(float64(f)))
 	}
 	return 0
 }
@@ -1140,10 +1197,7 @@ func toUint32(v Value) uint32 {
 	}
 
 	if f, ok := v.(valueFloat); ok {
-		f := float64(f)
-		if !math.IsNaN(f) && !math.IsInf(f, 0) {
-			return uint32(int64(f))
-		}
+		return floatToUint32(float64(f))
 	}
 	return 0
 }
@@ -1276,6 +1330,22 @@ func toIntStrict(i int64) int {
 		}
 	}
 	return int(i)
+}
+
+func safeMul(left, right int) int {
+	res := left * right
+	// check for overflow
+	if left == 0 || right == 0 || res/left == right {
+		return res
+	}
+	panic(rangeError("Integer overflow"))
+}
+
+func toStringLen(n int) int {
+	if n < 0 {
+		panic(rangeError("Invalid string length"))
+	}
+	return n
 }
 
 func toIntClamp(i int64) int {
@@ -1454,21 +1524,25 @@ func asUncatchableException(v interface{}) error {
 // RunProgram executes a pre-compiled (see Compile()) code in the global context.
 func (r *Runtime) RunProgram(p *Program) (result Value, err error) {
 	vm := r.vm
-	recursive := len(vm.callStack) > 0
+	frame := vm.saveExecutionFrame()
+	recursive := frame.callStackLen > 0
 	defer func() {
-		if recursive {
-			vm.sp -= 2
-			vm.popCtx()
-		} else {
-			vm.callStack = vm.callStack[:len(vm.callStack)-1]
-		}
-		if x := recover(); x != nil {
+		x := recover()
+		// This also covers a failed pushCtx and direct JavaScript entry
+		// from a forwarding hook after runTry has already returned.
+		vm.restoreExecutionFrame(frame)
+		if x != nil {
 			if ex := asUncatchableException(x); ex != nil {
 				err = ex
-				if len(vm.callStack) == 0 {
+				if !recursive {
 					r.leaveAbrupt()
 				}
 			} else {
+				if !recursive {
+					// Catchable panics do not consume an interrupt the native
+					// code may have requested just before panicking.
+					r.leaveAbruptInternal(true)
+				}
 				panic(x)
 			}
 		}
@@ -1530,11 +1604,34 @@ func (r *Runtime) CaptureCallStack(depth int, stack []StackFrame) []StackFrame {
 // Interrupt a running JavaScript. The corresponding Go call will return an *InterruptedError containing v.
 // If the interrupt propagates until the stack is empty the currently queued promise resolve/reject jobs will be cleared
 // without being executed. This is the same time they would be executed otherwise.
+// If a PromiseJobEnqueuer is set, the queued jobs are forwarded to the hook instead of being cleared.
+// Note that during the abrupt-exit path the interrupt flag is still active when the hook is called, so a
+// synchronous hook that calls RunPromiseJob will see the jobs fail immediately. Capture jobs and drain
+// them after the runtime has recovered.
 // Note, it only works while in JavaScript code, it does not interrupt native Go functions (which includes all built-ins).
 // If the runtime is currently not running, it will be immediately interrupted on the next Run*() call.
 // To avoid that use ClearInterrupt()
 func (r *Runtime) Interrupt(v interface{}) {
 	r.vm.Interrupt(v)
+}
+
+// Abort permanently interrupts JavaScript execution in this runtime. The
+// first Abort wins; neither Interrupt nor ClearInterrupt can replace its value
+// or make the runtime reusable. Interpreted execution that observes the abort
+// returns an *InterruptedError containing that value. Native Go functions are
+// not interrupted: the call that invokes Abort can still complete with its own
+// error, while current and subsequent interpreted execution remains terminal.
+// Abort is safe to call from another goroutine, including concurrently with
+// Interrupt or ClearInterrupt.
+//
+// Like Interrupt, Abort cannot interrupt native Go functions. Go-only operations
+// remain available to the runtime owner for cleanup, including rejecting native
+// promises; any JavaScript they invoke is still interrupted. Promise jobs may
+// still be forwarded to a configured PromiseJobEnqueuer, so a host must also
+// stop admitting callbacks and release its native work. Abort does not manage
+// an event loop, join goroutines, or cancel host-owned contexts.
+func (r *Runtime) Abort(v interface{}) {
+	r.vm.Abort(v)
 }
 
 // ClearInterrupt resets the interrupt flag. Typically this needs to be called before the runtime
@@ -1543,6 +1640,7 @@ func (r *Runtime) Interrupt(v interface{}) {
 // so that Interrupt() didn't actually trigger, an attempt to use the runtime will immediately cause
 // an interruption. It is up to the user to ensure proper synchronisation so that ClearInterrupt() is
 // only called when the runtime has finished and there is no chance of a concurrent Interrupt() call.
+// It has no effect after Abort.
 func (r *Runtime) ClearInterrupt() {
 	r.vm.ClearInterrupt()
 }
@@ -2518,7 +2616,7 @@ func AssertFunction(v Value) (Callable, bool) {
 			return func(this Value, args ...Value) (ret Value, err error) {
 				err = obj.runtime.runWrapped(func() {
 					ret = f(FunctionCall{
-						This:      this,
+						This:      nilSafe(this),
 						Arguments: args,
 					})
 				})
@@ -2549,14 +2647,24 @@ func AssertConstructor(v Value) (Constructor, bool) {
 }
 
 func (r *Runtime) runWrapped(f func()) (err error) {
+	vm := r.vm
+	frame := vm.saveExecutionFrame()
+	recursive := frame.callStackLen > 0
 	defer func() {
-		if x := recover(); x != nil {
+		x := recover()
+		vm.restoreExecutionFrame(frame)
+		if x != nil {
 			if ex := asUncatchableException(x); ex != nil {
 				err = ex
-				if len(r.vm.callStack) == 0 {
+				if !recursive {
 					r.leaveAbrupt()
 				}
 			} else {
+				if !recursive {
+					// Catchable panics do not consume an interrupt the native
+					// code may have requested just before panicking.
+					r.leaveAbruptInternal(true)
+				}
 				panic(x)
 			}
 		}
@@ -2565,10 +2673,87 @@ func (r *Runtime) runWrapped(f func()) (err error) {
 	if ex != nil {
 		err = ex
 	}
-	if len(r.vm.callStack) == 0 {
+	if !recursive {
 		r.leave()
 	} else {
 		r.vm.clearStack()
+	}
+	return
+}
+
+// RunPromiseJob runs a promise job captured through a PromiseJobEnqueuer hook.
+// Uncatchable exceptions (InterruptedError, StackOverflowError) are recovered
+// and returned; other panics are re-thrown. Not goroutine-safe.
+//
+// The job must be run on the same Runtime that produced it.
+//
+// On success, if the hook is set, any jobs the job enqueued internally are
+// forwarded to the hook. If the hook is nil, they remain in r.jobQueue and run
+// on the next Run*() call. On an uncatchable error or a native panic, pending
+// jobs are forwarded to the hook without being executed, the internal queue
+// is cleared, and the ordinary interrupt flag is reset. The original error
+// or panic takes precedence over a panic from the hook during this cleanup.
+//
+// When called reentrantly (from within a running script) the outer operand
+// stack is preserved and leaveAbrupt() is not called. An InterruptedError
+// leaves the interrupt flag set for the outer script; a StackOverflowError is
+// cleared by handleThrow and the outer script can continue.
+func (r *Runtime) RunPromiseJob(job func()) (err error) {
+	vm := r.vm
+	frame := vm.saveExecutionFrame()
+	recursive := frame.callStackLen > 0
+	if !recursive {
+		// Sentinel so nested RunProgram calls (e.g. a native handler
+		// calling r.RunString) are treated as recursive and do not
+		// drain the job queue via leave().
+		r.vm.callStack = append(r.vm.callStack, context{})
+	}
+	// Trackers, capability resolution, and forwarding hooks can all enter
+	// JavaScript through direct Value APIs outside the handler's try frame.
+	// Restore the entire boundary before handling their panic, retaining its
+	// original value rather than converting a catchable panic into an error.
+	defer func() {
+		x := recover()
+		vm.restoreExecutionFrame(frame)
+		if x != nil {
+			if ex := asUncatchableException(x); ex != nil {
+				err = ex
+				if !recursive {
+					r.leaveAbrupt()
+				}
+			} else {
+				if !recursive {
+					// Catchable panics do not consume an interrupt the native
+					// code may have requested just before panicking.
+					r.leaveAbruptInternal(true)
+				}
+				panic(x)
+			}
+		}
+	}()
+	r.vm.checkInterrupt()
+	job()
+	if !recursive {
+		r.vm.prg = nil
+		r.vm.sb = -1
+		r.vm.stack = nil
+		for len(r.jobQueue) > 0 && !r.leavingAbrupt {
+			// Keep unattempted jobs in the queue so a panicking hook cannot
+			// strand a detached batch. Later jobs remain behind this tail.
+			r.promiseJobQueuePriority = true
+			hook := r.promiseJobEnqueuer
+			if hook == nil {
+				if r.vm.isAborted() {
+					r.jobQueue = nil
+				}
+				break
+			}
+			hook(r.takePromiseJob())
+		}
+		if len(r.jobQueue) == 0 && !r.leavingAbrupt {
+			r.jobQueue = nil
+			r.promiseJobQueuePriority = false
+		}
 	}
 	return
 }
@@ -2744,26 +2929,27 @@ func (r *Runtime) getV(v Value, p Value) Value {
 type iteratorRecord struct {
 	iterator *Object
 	next     func(FunctionCall) Value
+	nextRes  func(Value) (Value, bool)
 }
 
-func (r *Runtime) wrapIterSeq(nextFunc reflect.Value) (func(FunctionCall) Value, func()) {
+func (r *Runtime) wrapIterSeq(nextFunc reflect.Value) (func(Value) (Value, bool), func()) {
 	n, stop := iter.Pull(nextFunc.Seq())
-	return func(FunctionCall) Value {
+	return func(Value) (Value, bool) {
 		val, valid := n()
 		if !valid {
-			return r.createIterResultObject(_undefined, true)
+			return _undefined, false
 		}
-		return r.createIterResultObject(r.toValue(val.Interface(), val), false)
+		return r.toValue(val.Interface(), val), true
 	}, stop
 }
 
-func (r *Runtime) wrapIterSeq2(nextFunc reflect.Value) (func(FunctionCall) Value, func()) {
+func (r *Runtime) wrapIterSeq2(nextFunc reflect.Value) (func(Value) (Value, bool), func()) {
 	n, stop := iter.Pull2(nextFunc.Seq2())
 	if nextFunc.Type().In(0).In(1) == reflectTypeError {
-		return func(functionCall FunctionCall) Value {
+		return func(Value) (Value, bool) {
 			val, errVal, valid := n()
 			if !valid {
-				return r.createIterResultObject(_undefined, true)
+				return _undefined, false
 			}
 			if !errVal.IsNil() {
 				stop()
@@ -2776,22 +2962,27 @@ func (r *Runtime) wrapIterSeq2(nextFunc reflect.Value) (func(FunctionCall) Value
 				}
 				panic(r.NewGoError(err))
 			}
-			return r.createIterResultObject(r.toValue(val.Interface(), val), false)
+			return r.toValue(val.Interface(), val), true
 		}, stop
 	}
 
-	return func(FunctionCall) Value {
+	return func(Value) (Value, bool) {
 		val1, val2, valid := n()
 		if !valid {
-			return r.createIterResultObject(_undefined, true)
+			return _undefined, false
 		}
-		return r.createIterResultObject(r.newArrayValues([]Value{r.toValue(val1.Interface(), val1), r.toValue(val2.Interface(), val2)}), false)
+		return r.newArrayValues([]Value{r.toValue(val1.Interface(), val1), r.toValue(val2.Interface(), val2)}), true
 	}, stop
 }
 
-func (r *Runtime) newGoIter(next func(FunctionCall) Value, stop func()) *Object {
+func (r *Runtime) newGoIter(next func(Value) (Value, bool), stop func()) *Object {
 	iterObj := r.NewObject()
-	iterObj.self.setOwnStr("next", r.ToValue(next), false)
+	iterObj.self.setOwnStr("next", r.newIteratorNextFunc(func(functionCall FunctionCall) Value {
+		value, valid := next(nil)
+		return r.createIterResultObject(value, !valid)
+	}, 0, func(*Object) func(Value) (Value, bool) {
+		return next
+	}), false)
 	if stop != nil {
 		iterObj.self.setOwnStr("return", r.ToValue(func(call FunctionCall) Value {
 			stop()
@@ -2829,6 +3020,22 @@ func (r *Runtime) getIterator(obj Value, method func(FunctionCall) Value) *itera
 	}
 
 	panic(r.NewTypeError("object is not iterable"))
+}
+
+func (r *Runtime) getOptionalIterator(obj Value, method func(FunctionCall) Value) (ir *iteratorRecord, err error) {
+	err = r.try(func() {
+		if method == nil {
+			method = toMethod(r.getV(obj, SymIterator))
+		}
+		if method != nil {
+			iter := r.toObject(method(FunctionCall{
+				This: obj,
+			}))
+
+			ir = r.getIteratorDirect(iter)
+		}
+	})
+	return
 }
 
 func (r *Runtime) getAsyncIterator(obj Value) *iteratorRecord {
@@ -2902,24 +3109,37 @@ func iteratorValue(iterResult *Object) Value {
 	return nilSafe(iterResult.self.getStr("value", nil))
 }
 
+func isJsException(x interface{}) bool {
+	if asUncatchableException(x) != nil {
+		return false
+	}
+	switch x.(type) {
+	case Value, *Exception, typeError, referenceError, rangeError, syntaxError:
+		return true
+	default:
+		return false
+	}
+}
+
 func (ir *iteratorRecord) iterate(step func(Value)) {
 	r := ir.iterator.runtime
 	for {
 		if ir.next == nil {
 			panic(r.NewTypeError("iterator.next is missing or not a function"))
 		}
-		res := r.toObject(ir.next(FunctionCall{This: ir.iterator}))
-		if iteratorComplete(res) {
+		value, valid := ir.stepValue()
+		if !valid {
 			break
 		}
-		value := iteratorValue(res)
 		ret := tryFunc(func() {
 			step(value)
 		})
 		if ret != nil {
-			_ = tryFunc(func() {
-				ir.returnIter()
-			})
+			if isJsException(ret) {
+				_ = r.vm.try(func() {
+					ir.returnIter()
+				})
+			}
 			panic(ret)
 		}
 	}
@@ -2928,11 +3148,10 @@ func (ir *iteratorRecord) iterate(step func(Value)) {
 func (ir *iteratorRecord) step() (value Value, ex *Exception) {
 	r := ir.iterator.runtime
 	ex = r.vm.try(func() {
-		res := r.toObject(ir.next(FunctionCall{This: ir.iterator}))
-		done := iteratorComplete(res)
-		if !done {
-			value = iteratorValue(res)
-		} else {
+		var valid bool
+		value, valid = ir.stepValue()
+		if !valid {
+			value = nil
 			ir.close()
 		}
 	})
@@ -2949,11 +3168,13 @@ func (ir *iteratorRecord) returnIter() {
 	}
 	ir.iterator = nil
 	ir.next = nil
+	ir.nextRes = nil
 }
 
 func (ir *iteratorRecord) close() {
 	ir.iterator = nil
 	ir.next = nil
+	ir.nextRes = nil
 }
 
 // ForOf is a Go equivalent of for-of loop. The function panics if an exception is thrown at any point
@@ -3005,23 +3226,119 @@ func (r *Runtime) getHash() *maphash.Hash {
 	return r.hash
 }
 
+// takePromiseJob removes the next job before attempting its delivery. Keeping
+// the remaining jobs in r.jobQueue preserves their ownership and order even
+// when the enqueuer panics or reenters the runtime. An attempted delivery is
+// never retried: a hook may have accepted the job before it panicked.
+func (r *Runtime) takePromiseJob() func() {
+	job := r.jobQueue[0]
+	r.jobQueue[0] = nil
+	r.jobQueue = r.jobQueue[1:]
+	return job
+}
+
 // called when the top level function returns normally (i.e. control is passed outside the Runtime).
 func (r *Runtime) leave() {
-	var jobs []func()
+	// A hook may complete a nested abrupt cleanup and reset leavingAbrupt.
+	// Remember its completion so no queued job is executed by this leave once
+	// ownership of the queue passed to that cleanup.
+	abruptLeaves := r.abruptLeaves
+	defer func() {
+		if len(r.jobQueue) == 0 && !r.leavingAbrupt {
+			r.jobQueue = nil
+			r.promiseJobQueuePriority = false
+		}
+		r.vm.stack = nil
+	}()
 	for len(r.jobQueue) > 0 {
-		jobs, r.jobQueue = r.jobQueue, jobs[:0]
-		for _, job := range jobs {
+		// A reentrant cleanup must not consume or discard the outer
+		// abrupt leave's pending work.
+		if r.leavingAbrupt || r.abruptLeaves != abruptLeaves {
+			return
+		}
+		if r.vm.isAborted() {
+			r.leaveAbrupt()
+			return
+		}
+		r.promiseJobQueuePriority = true
+		job := r.takePromiseJob()
+		// Re-read the hook per job so replacement or removal takes effect
+		// immediately. The native boundary handles either kind of panic.
+		if hook := r.promiseJobEnqueuer; hook != nil {
+			hook(job)
+		} else {
 			job()
 		}
 	}
-	r.jobQueue = nil
-	r.vm.stack = nil
 }
 
-// called when the top level function returns (i.e. control is passed outside the Runtime) but it was due to an interrupt
+// called when a top-level native boundary exits abruptly. It transfers jobs to
+// the host without executing them and retains the original error or panic if a
+// hook panics during cleanup.
 func (r *Runtime) leaveAbrupt() {
-	r.jobQueue = nil
-	r.ClearInterrupt()
+	r.leaveAbruptInternal(false)
+}
+
+// leaveAbruptInternal transfers pending jobs without executing them. When
+// preserveInterrupt is set (a catchable native panic), the ordinary interrupt
+// flag set by native code is left intact; only an uncatchable exit clears it.
+func (r *Runtime) leaveAbruptInternal(preserveInterrupt bool) {
+	// Nested calls (from RunPromiseJob's error path inside a hook)
+	// must not clear the queue, its priority, or the interrupt. The outermost
+	// cleanup owns these and will transfer work added by a reentrant hook.
+	if r.leavingAbrupt {
+		r.vm.stack = nil
+		r.vm.prg = nil
+		r.vm.sb = -1
+		return
+	}
+	// A hook may synchronously reenter after a native panic. The abandoned
+	// program and operand stack must not be visible to that new entry.
+	r.vm.stack = nil
+	r.vm.prg = nil
+	r.vm.sb = -1
+	r.leavingAbrupt = true
+	defer func() {
+		r.leavingAbrupt = false
+		r.abruptLeaves++
+		// in a defer so cleanup still runs if hook(job) panics
+		r.jobQueue = nil
+		r.promiseJobQueuePriority = false
+		r.vm.stack = nil
+		r.vm.prg = nil
+		r.vm.sb = -1
+		if !preserveInterrupt {
+			r.ClearInterrupt()
+		}
+	}()
+
+	hook := r.promiseJobEnqueuer
+	for len(r.jobQueue) > 0 {
+		// A hook may remove itself mid-cleanup (for example to stop callback
+		// admission). Keep using the cleanup's hook for jobs already queued so
+		// work it enqueued is handed off instead of silently discarded.
+		current := r.promiseJobEnqueuer
+		if current == nil {
+			if hook == nil {
+				break
+			}
+			current = hook
+		}
+		r.promiseJobQueuePriority = true
+		job := r.takePromiseJob()
+		// The original abrupt completion takes precedence over a hook
+		// failure. Each remaining job still gets one delivery attempt.
+		func() {
+			frame := r.vm.saveExecutionFrame()
+			defer func() {
+				_ = recover()
+				// This cleanup runs after the main boundary restored its
+				// frame. A hook's direct Value API needs its own boundary.
+				r.vm.restoreExecutionFrame(frame)
+			}()
+			current(job)
+		}()
+	}
 }
 
 func nilSafe(v Value) Value {
@@ -3125,7 +3442,7 @@ func (r *Runtime) trackPromiseRejection(p *Promise, operation PromiseRejectionOp
 }
 
 func (r *Runtime) callJobCallback(job *jobCallback, this Value, args ...Value) Value {
-	return job.callback(FunctionCall{This: this, Arguments: args})
+	return job.callback(FunctionCall{This: nilSafe(this), Arguments: args})
 }
 
 func (r *Runtime) invoke(v Value, p unistring.String, args ...Value) Value {
@@ -3209,6 +3526,9 @@ func strToInt32(s unistring.String) (int32, bool) {
 		s = s[1:]
 	}
 	l := len(s)
+	if l == 0 {
+		return -1, false
+	}
 	if s[0] == '0' {
 		if l == 1 {
 			return 0, !neg
@@ -3266,6 +3586,9 @@ func strToInt64(s unistring.String) (int64, bool) {
 		s = s[1:]
 	}
 	l := len(s)
+	if l == 0 {
+		return -1, false
+	}
 	if s[0] == '0' {
 		if l == 1 {
 			return 0, !neg

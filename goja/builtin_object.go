@@ -437,6 +437,9 @@ func (r *Runtime) objectproto_toString(call FunctionCall) Value {
 
 func (r *Runtime) objectproto_toLocaleString(call FunctionCall) Value {
 	toString := toMethod(r.getVStr(call.This, "toString"))
+	if toString == nil {
+		panic(r.NewTypeError("undefined is not a function"))
+	}
 	return toString(FunctionCall{This: call.This})
 }
 
@@ -582,14 +585,56 @@ func (r *Runtime) object_fromEntries(call FunctionCall) Value {
 		i1 := valueInt(1)
 
 		itemObj := r.toObject(nextValue)
-		k := itemObj.self.getIdx(i0, nil)
-		v := itemObj.self.getIdx(i1, nil)
+		k := nilSafe(itemObj.self.getIdx(i0, nil))
+		v := nilSafe(itemObj.self.getIdx(i1, nil))
 		key := toPropertyKey(k)
 
 		createDataPropertyOrThrow(result, key, v)
 	})
 
 	return result
+}
+
+// groupBy implements the GroupBy abstract operation. If propertyKeys is true the keys are coerced
+// to property keys, otherwise they are used as collection keys. Returns the keys in the order
+// they were first encountered along with the corresponding groups of values.
+func (r *Runtime) groupBy(items, callback Value, propertyKeys bool) (keys []Value, groups [][]Value) {
+	r.checkObjectCoercible(items)
+	fn := r.toCallable(callback)
+	m := newOrderedMap(r.getHash())
+	iter := r.getIterator(items, nil)
+	var k int64
+	iter.iterate(func(value Value) {
+		key := fn(FunctionCall{This: _undefined, Arguments: []Value{value, intToValue(k)}})
+		if propertyKeys {
+			key = toPropertyKey(key)
+			if _, ok := key.(*Symbol); !ok {
+				// make sure equal keys (e.g. 1 and "1") end up in the same group
+				key = key.toString()
+			}
+		} else if key == _negativeZero {
+			key = intToValue(0)
+		}
+		if idx := m.get(key); idx != nil {
+			i := idx.ToInteger()
+			groups[i] = append(groups[i], value)
+		} else {
+			m.set(key, intToValue(int64(len(groups))))
+			keys = append(keys, key)
+			groups = append(groups, []Value{value})
+		}
+		k++
+	})
+	return
+}
+
+func (r *Runtime) object_groupBy(call FunctionCall) Value {
+	keys, groups := r.groupBy(call.Argument(0), call.Argument(1), true)
+	obj := r.newBaseObject(nil, classObject).val
+	for i, key := range keys {
+		createDataPropertyOrThrow(obj, key, r.newArrayValues(groups[i]))
+	}
+	return obj
 }
 
 func (r *Runtime) object_hasOwn(call FunctionCall) Value {
@@ -634,6 +679,7 @@ func createObjectTemplate() *objectTemplate {
 		value, _ := r.Intrinsic(IntrinsicObjectGetPrototypeOf)
 		return valueProp(value, true, false, true)
 	})
+	t.putStr("groupBy", func(r *Runtime) Value { return r.methodProp(r.object_groupBy, "groupBy", 2) })
 	t.putStr("is", func(r *Runtime) Value { return r.methodProp(r.object_is, "is", 2) })
 	t.putStr("getOwnPropertyNames", func(r *Runtime) Value { return r.methodProp(r.object_getOwnPropertyNames, "getOwnPropertyNames", 1) })
 	t.putStr("getOwnPropertySymbols", func(r *Runtime) Value {

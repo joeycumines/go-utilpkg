@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/dop251/goja/unistring"
+	"github.com/joeycumines/goja/unistring"
 )
 
 const TESTLIB = `
@@ -6924,6 +6924,20 @@ func TestNestedBindingPatternDefaults(t *testing.T) {
 	assert.throws(SyntaxError, () => eval("let { b: [x.y = 1] = [] } = {}"));
 	assert.throws(SyntaxError, () => eval("([a.b = 1] = []) => 1"));
 	assert.throws(SyntaxError, () => eval("let { b: [v += 1] = [] } = {}"));
+	`
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
+func TestArrowFunctionParameters(t *testing.T) {
+	const SCRIPT = `
+	var f = (...[a, b]) => a + b;
+	assert.sameValue(f(1, 2), 3);
+	assert.sameValue(((...a) => a.length)(1, 2, 3), 3);
+	assert.sameValue(((a, b = 1) => 0).length, 1);
+	assert.sameValue(((...a) => 0).length, 0);
+	assert.sameValue(((a,) => a)(7), 7);
+	var g = ({a: [x]}) => x;
+	assert.sameValue(g({a: [7]}), 7);
 	`
 	testScriptWithTestLib(SCRIPT, _undefined, t)
 }

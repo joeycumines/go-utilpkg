@@ -26,6 +26,7 @@ const (
 	classRegExp        = "RegExp"
 	classDate          = "Date"
 	classJSON          = "JSON"
+	classRawJSON       = "RawJSON"
 	classGlobal        = "global"
 	classPromise       = "Promise"
 
@@ -278,6 +279,11 @@ func (o *primitiveValueObject) exportType() reflect.Type {
 	return o.pValue.ExportType()
 }
 
+// FunctionCall represents a call to a JavaScript function.
+//
+// This must never be nil; use _undefined (or Undefined()) when there is no
+// receiver. Arguments may contain nil values, which are treated as undefined
+// (e.g. by FunctionCall.Argument).
 type FunctionCall struct {
 	This      Value
 	Arguments []Value
@@ -291,14 +297,14 @@ type ConstructorCall struct {
 
 func (f FunctionCall) Argument(idx int) Value {
 	if idx < len(f.Arguments) {
-		return f.Arguments[idx]
+		return nilSafe(f.Arguments[idx])
 	}
 	return _undefined
 }
 
 func (f ConstructorCall) Argument(idx int) Value {
 	if idx < len(f.Arguments) {
-		return f.Arguments[idx]
+		return nilSafe(f.Arguments[idx])
 	}
 	return _undefined
 }
@@ -543,6 +549,12 @@ func (o *baseObject) setProto(proto *Object, throw bool) bool {
 	if current.SameAs(proto) {
 		return true
 	}
+	// 10.4.7 Immutable Prototype Exotic Objects
+	// Object.prototype seems like the only immutable prototype exotic object
+	if o.val == o.val.runtime.global.ObjectPrototype {
+		o.val.runtime.typeErrorResult(throw, "Immutable prototype object 'Object.prototype' cannot have their prototype set")
+		return false
+	}
 	if !o.extensible {
 		o.val.runtime.typeErrorResult(throw, "%s is not extensible", o.val)
 		return false
@@ -737,59 +749,77 @@ func (o *baseObject) hasOwnPropertyIdx(idx valueInt) bool {
 	return o.val.self.hasOwnPropertyStr(idx.string())
 }
 
-func (o *baseObject) _defineOwnProperty(name unistring.String, existingValue Value, descr PropertyDescriptor, throw bool) (val Value, ok bool) {
-
-	getterObj, _ := descr.Getter.(*Object)
-	setterObj, _ := descr.Setter.(*Object)
-
-	var existing *valueProperty
-
-	if existingValue == nil {
-		if !o.extensible {
-			o.val.runtime.typeErrorResult(throw, "Cannot define property %s, object is not extensible", name)
-			return nil, false
-		}
-		existing = &valueProperty{}
-	} else {
-		if existing, ok = existingValue.(*valueProperty); !ok {
-			existing = &valueProperty{
-				writable:     true,
-				enumerable:   true,
-				configurable: true,
-				value:        existingValue,
+func (r *Runtime) isCompatiblePropertyDescriptor(name unistring.String, getName func() unistring.String, extensible bool, desc *PropertyDescriptor, current *valueProperty, throw bool) bool {
+	if current == nil {
+		if !extensible && throw {
+			if getName != nil {
+				name = getName()
 			}
+			panic(r.NewTypeError("Cannot define property %s, object is not extensible", name))
+		}
+		return extensible
+	}
+
+	if !current.configurable {
+		if desc.Configurable == FLAG_TRUE {
+			goto reject
 		}
 
-		if !existing.configurable {
-			if descr.Configurable == FLAG_TRUE {
-				goto Reject
-			}
-			if descr.Enumerable != FLAG_NOT_SET && descr.Enumerable.Bool() != existing.enumerable {
-				goto Reject
-			}
+		if desc.Enumerable != FLAG_NOT_SET && desc.Enumerable.Bool() != current.enumerable {
+			goto reject
 		}
-		if existing.accessor && descr.Value != nil || !existing.accessor && (getterObj != nil || setterObj != nil) {
-			if !existing.configurable {
-				goto Reject
+
+		if !desc.IsGeneric() && desc.IsAccessor() != current.accessor {
+			goto reject
+		}
+
+		if current.accessor {
+			if desc.Getter != nil {
+				if !(desc.Getter == _undefined && current.getterFunc == nil) && !desc.Getter.SameAs(current.getterFunc) {
+					goto reject
+				}
 			}
-		} else if !existing.accessor {
-			if !existing.configurable {
-				if !existing.writable {
-					if descr.Writable == FLAG_TRUE {
-						goto Reject
-					}
-					if descr.Value != nil && !descr.Value.SameAs(existing.value) {
-						goto Reject
-					}
+
+			if desc.Setter != nil {
+				if !(desc.Setter == _undefined && current.setterFunc == nil) && !desc.Setter.SameAs(current.setterFunc) {
+					goto reject
 				}
 			}
 		} else {
-			if !existing.configurable {
-				if descr.Getter != nil && existing.getterFunc != getterObj || descr.Setter != nil && existing.setterFunc != setterObj {
-					goto Reject
+			if !current.writable {
+				if desc.Writable == FLAG_TRUE {
+					goto reject
+				}
+				if desc.Value != nil {
+					if !desc.Value.SameAs(current.value) {
+						goto reject
+					}
 				}
 			}
 		}
+	}
+	return true
+reject:
+	if throw {
+		if getName != nil {
+			name = getName()
+		}
+		panic(r.NewTypeError("Cannot redefine property: %s", name))
+	}
+	return false
+}
+
+func (o *baseObject) _defineOwnProperty(name unistring.String, getName func() unistring.String, existingValue Value, descr PropertyDescriptor, throw bool) (val Value, ok bool) {
+	var existing *valueProperty
+	if existingValue != nil {
+		existing = propToValueProp(existingValue)
+	}
+	if !o.val.runtime.isCompatiblePropertyDescriptor(name, getName, o.extensible, &descr, existing, throw) {
+		return nil, false
+	}
+
+	if existing == nil {
+		existing = &valueProperty{}
 	}
 
 	if descr.Writable == FLAG_TRUE && descr.Enumerable == FLAG_TRUE && descr.Configurable == FLAG_TRUE && descr.Value != nil {
@@ -849,16 +879,11 @@ func (o *baseObject) _defineOwnProperty(name unistring.String, existingValue Val
 	}
 
 	return existing, true
-
-Reject:
-	o.val.runtime.typeErrorResult(throw, "Cannot redefine property: %s", name)
-	return nil, false
-
 }
 
 func (o *baseObject) defineOwnPropertyStr(name unistring.String, descr PropertyDescriptor, throw bool) bool {
 	existingVal := o.values[name]
-	if v, ok := o._defineOwnProperty(name, existingVal, descr, throw); ok {
+	if v, ok := o._defineOwnProperty(name, nil, existingVal, descr, throw); ok {
 		o.values[name] = v
 		if existingVal == nil {
 			names := copyNamesIfNeeded(o.propNames, 1)
@@ -878,7 +903,7 @@ func (o *baseObject) defineOwnPropertySym(s *Symbol, descr PropertyDescriptor, t
 	if o.symValues != nil {
 		existingVal = o.symValues.get(s)
 	}
-	if v, ok := o._defineOwnProperty(s.descriptiveString().string(), existingVal, descr, throw); ok {
+	if v, ok := o._defineOwnProperty("", func() unistring.String { return s.descriptiveString().string() }, existingVal, descr, throw); ok {
 		if o.symValues == nil {
 			o.symValues = newOrderedMap(nil)
 		}
@@ -1127,19 +1152,18 @@ func (o *baseObject) exportToMap(m reflect.Value, typ reflect.Type, ctx *objectE
 	return genericExportToMap(o.val, m, typ, ctx)
 }
 
-func genericExportToArrayOrSlice(o *Object, dst reflect.Value, typ reflect.Type, ctx *objectExportCtx) (err error) {
+func exportToArrayOrSliceWithIterator(ir *iteratorRecord, o *Object, dst reflect.Value, typ reflect.Type, ctx *objectExportCtx) (err error) {
 	r := o.runtime
-
-	if method := toMethod(r.getV(o, SymIterator)); method != nil {
-		// iterable
-
+	if ir != nil {
 		var values []Value
 		// cannot change (append to) the slice once it's been put into the cache, so we need to know its length beforehand
-		ex := r.try(func() {
-			values = r.iterableToList(o, method)
+		err = r.try(func() {
+			ir.iterate(func(item Value) {
+				values = append(values, item)
+			})
 		})
-		if ex != nil {
-			return ex
+		if err != nil {
+			return
 		}
 		if typ.Kind() == reflect.Array {
 			if dst.Len() != len(values) {
@@ -1168,9 +1192,9 @@ func genericExportToArrayOrSlice(o *Object, dst reflect.Value, typ reflect.Type,
 		if dst.Len() != l {
 			if typ.Kind() == reflect.Array {
 				return fmt.Errorf("cannot convert an array-like object into an array, lengths mismatch (have %d, need %d)", l, dst.Len())
-			} else {
-				dst.Set(reflect.MakeSlice(typ, l, l))
 			}
+
+			dst.Set(reflect.MakeSlice(typ, l, l))
 		}
 		ctx.putTyped(o, typ, dst.Interface())
 		for i := 0; i < l; i++ {
@@ -1181,8 +1205,17 @@ func genericExportToArrayOrSlice(o *Object, dst reflect.Value, typ reflect.Type,
 			}
 		}
 	}
-
 	return
+}
+
+func genericExportToArrayOrSlice(o *Object, dst reflect.Value, typ reflect.Type, ctx *objectExportCtx) (err error) {
+	r := o.runtime
+	ir, err := r.getOptionalIterator(o, nil)
+	if err != nil {
+		return err
+	}
+
+	return exportToArrayOrSliceWithIterator(ir, o, dst, typ, ctx)
 }
 
 func (o *baseObject) exportToArrayOrSlice(dst reflect.Value, typ reflect.Type, ctx *objectExportCtx) error {
