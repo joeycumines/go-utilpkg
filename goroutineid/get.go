@@ -17,7 +17,8 @@ var syncPool = sync.Pool{New: func() any {
 // It first attempts to use [Fast] for optimal performance. If [Fast] returns
 // -1 (indicating assembly is not supported on this platform), it falls back
 // to [Slow] with a buffer from a [sync.Pool] to reduce allocations in hot
-// paths.
+// paths. Programs that must fail the build rather than fall back to [Slow]
+// should reference [RequireFastPath]; see the package documentation.
 //
 // Returns a positive integer representing the goroutine's unique identifier.
 // Goroutine IDs start at 1 and increment sequentially. The main goroutine

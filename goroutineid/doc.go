@@ -97,4 +97,67 @@
 //   - [Fast] is supported on: amd64, arm64 (all on Linux, Darwin, Windows)
 //   - [Fast] returns -1 on: WASM, 386, riscv64, and other unsupported platforms
 //   - [Slow] works on: ALL platforms including WASM
+//
+// # Requiring the Fast Path (Compile-Time Check)
+//
+// [Get] and [Fast] silently fall back (or return -1) on unsupported
+// platforms. A binary that must run only on the assembly path can instead
+// fail the BUILD. [RequireFastPath] is a constant declared only where the
+// assembly fast path is compiled in, so referencing it is a compile-time
+// assertion with no runtime effect.
+//
+// # Fast Path Check Failure
+//
+// On any platform or toolchain where the fast path is not compiled in,
+// referencing [RequireFastPath] makes the compiler report:
+//
+//	undefined: goroutineid.RequireFastPath
+//
+// With the standard gc compiler the diagnostic is prefixed by the file and
+// position of the reference. Go cannot attach a custom message to an
+// undefined-symbol error, so this package doc holds the explanation. The
+// check fails on: WASM (js and wasip1), 386, riscv64, and other unsupported
+// architectures; under tinygo or any non-gc compiler; and under Go releases
+// outside the go1.26–go1.27 tag window. This module itself requires Go 1.27.4
+// or newer, so an older toolchain rejects the module before it reaches the
+// check. Remediation: either wait for an updated goroutineid module that
+// supports your target, or remove the dependency on the fast path and use
+// [Get]/[Slow].
+//
+// The symbol's doc comment is visible only where the symbol exists, so an
+// editor hover over the undefined identifier on a failing target shows
+// nothing. This package doc describes the failure on every target.
+//
+// # Fast Path Check Usage
+//
+// Reference the constant from the package main of a binary module:
+//
+//	package main
+//
+//	import "github.com/joeycumines/goroutineid"
+//
+//	const _ = goroutineid.RequireFastPath
+//
+// Where the reference goes depends on which targets must have the fast path:
+//
+//   - A binary that always requires it: put the reference in an UNTAGGED
+//     file of package main. Any target or toolchain without the fast path
+//     fails the build.
+//   - A binary that requires it only on some targets (for example, a binary
+//     that also builds for WASM and accepts the fallback there): put the
+//     reference in a file whose //go:build line names those targets, such as
+//     `linux && (amd64 || arm64)`.
+//     Do NOT add toolchain clauses such as `gc`, `!tinygo`, or `!go1.28` to
+//     that tag. Those clauses exclude the file on the very toolchains the check
+//     exists to reject, so the build would silently succeed.
+//
+// # Where to Require the Fast Path
+//
+//   - ONLY in "top-level" modules that produce binaries (cmd/... main
+//     packages). A library must never impose this check on its importers,
+//     because the library cannot know which platforms the final binary
+//     targets — requiring the fast path in a library would break every
+//     downstream consumer on unsupported platforms.
+//   - Do NOT use it in tests or in packages imported by code that must run
+//     everywhere; use [Get] there instead.
 package goroutineid

@@ -5,7 +5,10 @@ import "runtime"
 // Fast returns the current goroutine's numeric ID using the fastest
 // available mechanism (platform-specific assembly when available).
 //
-// Returns -1 if assembly is not supported on this platform.
+// Returns -1 if assembly is not supported on this platform. Programs that
+// REQUIRE the assembly path (and want the build to fail otherwise) should
+// reference the [RequireFastPath] constant from the package main of the
+// final binary — see the package documentation for details.
 func Fast() int64 {
 	return getGoIDImpl()
 }
