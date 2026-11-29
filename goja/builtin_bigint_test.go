@@ -89,6 +89,23 @@ assert.sameValue(1n << 1n, 2n, "lsh");
 assert.sameValue(4n << -1n, 2n, "neg lsh");
 assert.sameValue(4n >> 1n, 2n, "rsh");
 assert.sameValue(2n >> -2n, 8n, "neg rsh");
+assert.sameValue(1n >> 2n ** 64n, 0n, "rsh 2^64");
+assert.sameValue(-5n >> 2n ** 64n, -1n, "neg rsh 2^64");
+assert.sameValue(-5n << -(2n ** 64n), -1n, "neg lsh -2^64");
+assert.sameValue(0n << 2n ** 64n, 0n, "zero lsh 2^64");
+assert.throws(RangeError, () => { 1n << 2n ** 64n; }, "lsh 2^64");
+assert.throws(RangeError, () => { 1n << 2n ** 30n; }, "lsh 2^30");
+assert.throws(RangeError, () => { 2n << (2n ** 30n - 1n); }, "lsh past 2^30 bits");
+assert.sameValue(1n >> (2n ** 30n + 1n), 0n, "rsh 2^30+1");
+try {
+	1n << 2n ** 30n;
+} catch (e) {
+	assert.sameValue(e.message, "Maximum BigInt size exceeded", "lsh 2^30 message");
+}
+assert.sameValue(2n ** 64n == false, false, "2^64 == false");
+assert.sameValue(2n ** 64n + 1n == true, false, "2^64+1 == true");
+assert.sameValue(-1n == true, false, "-1 == true");
+assert.sameValue(1n == true, true, "1 == true");
 
 let a = 1n;
 assert.sameValue(++a, 2n, "inc");
@@ -149,6 +166,12 @@ func TestBigIntConversionErrors(t *testing.T) {
 assert.throws(SyntaxError, () => { BigInt([1, 2]); }, "array");
 assert.throws(SyntaxError, () => { BigInt({}); }, "plain object");
 assert.throws(SyntaxError, () => { BigInt({ toString() { return "1.5"; } }); }, "object to non-integer string");
+assert.throws(SyntaxError, () => { BigInt("184467440737095516160x") }, "trailing garbage");
+assert.throws(SyntaxError, () => { BigInt("18446744073_7095516160") }, "group separator");
+assert.throws(SyntaxError, () => { BigInt("0x-1") }, "0x-1");
+assert.throws(SyntaxError, () => { BigInt("0x+1") }, "0x+1");
+
+assert.sameValue(BigInt("-0"), 0n, "-0");
 assert.sameValue(BigInt([5]), 5n, "array with one element");
 assert.sameValue(BigInt({ valueOf() { return 7; } }), 7n, "object to number");
 assert.sameValue(BigInt({ valueOf() { return 8n; } }), 8n, "object to bigint");
@@ -173,4 +196,19 @@ func BenchmarkBigIntHash(b *testing.B) {
 	for b.Loop() {
 		v.hash(h)
 	}
+}
+
+func BenchmarkStringToBigInt(b *testing.B) {
+	b.Run("short", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			stringToBigInt("1234567890")
+		}
+	})
+	b.Run("long", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			stringToBigInt("09223372036854775808")
+		}
+	})
 }
