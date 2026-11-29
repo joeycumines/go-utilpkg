@@ -63,6 +63,9 @@ func (a *Adapter) emitWarningObject(warning *goja.Object) bool {
 	if outcome.exceptionHandled {
 		a.yieldMicrotasks()
 	}
+	if a.hostAborted() {
+		return false
+	}
 	if outcome.emitted {
 		return outcome.exceptionHandled
 	}
@@ -320,6 +323,9 @@ func (a *Adapter) deferRejectionCheck(handled []*goja.Promise) {
 }
 
 func (a *Adapter) flushUnhandledRejections() {
+	if a.hostAborted() {
+		return
+	}
 	for {
 		handled := a.takeHandledRejections()
 		if len(handled) == 0 {

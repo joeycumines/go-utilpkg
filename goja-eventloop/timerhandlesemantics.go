@@ -174,6 +174,17 @@ func (a *Adapter) initHandlePrototypes() error {
 	if a.immediateCycleEnsurer, err = callable(14, "handled Immediate cycle"); err != nil {
 		return err
 	}
+	a.timerRoots, ok = value(15).(*goja.Object)
+	if !ok || a.timerRoots == nil {
+		return errors.New("goja-eventloop: timer-handle private roots are not an object")
+	}
+	// These cells are private ordinary data properties. Seal their shape so
+	// terminal cleanup can replace roots without invoking a getter or setter.
+	for _, name := range timerRootNames {
+		if err := a.timerRoots.DefineDataProperty(name, a.timerRoots.Get(name), goja.FLAG_TRUE, goja.FLAG_FALSE, goja.FLAG_FALSE); err != nil {
+			return wrapRuntimeError("seal timer roots", err)
+		}
+	}
 	return nil
 }
 

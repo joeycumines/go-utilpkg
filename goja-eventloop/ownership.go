@@ -276,7 +276,13 @@ func (a *Adapter) Submit(fn func(*goja.Runtime)) error {
 	if a.state() != adapterStateBound || !a.claimed() {
 		return ErrAdapterInvalid
 	}
+	if a.hostAborted() {
+		return goeventloop.ErrLoopTerminated
+	}
 	err := a.loop.Submit(func() {
+		if a.hostAborted() {
+			return
+		}
 		if exception := a.runtime.Try(func() { fn(a.runtime) }); exception != nil {
 			a.handleHostCallbackError("Adapter.Submit", exception, "uncaughtException")
 		}

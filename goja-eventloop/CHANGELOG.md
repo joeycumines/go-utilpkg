@@ -21,6 +21,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   asynchronous Go integrations
 - `Adapter.Done()` exposes the exact underlying loop terminal-cleanup signal
   without exposing the loop itself
+- `Adapter.Abort(cause)` irreversibly stops JavaScript admission and execution
+  while retaining graceful joins for accepted native workers. Terminal cleanup
+  retires private timer roots without invoking user accessors and rejects
+  still-pending tracked Promises, including adopted thenables. Native settlement
+  observation and weak registration preserve rejection handling and collection
+  of abandoned Promises.
 - Owner-only `Adapter.TrackAbortSignal()` for host cancellation integration,
   with idempotent cleanup safe from any goroutine
 - AbortController / AbortSignal with `.any(signals)` and `.timeout(ms)`

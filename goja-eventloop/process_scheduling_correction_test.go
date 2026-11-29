@@ -55,7 +55,7 @@ func TestQueueMicrotaskHandledThrowContinuesCheckpoint(t *testing.T) {
 }
 
 func TestTimerHandledThrowYieldsPeerTimerCheckpoint(t *testing.T) {
-	got := runAutoExitProcessScript(t, `
+	got := runPeerTimerCheckpointScript(t, `
 		globalThis.events = [];
 		process.on("uncaughtException", function() { events.push("u"); });
 		setTimeout(function() {
@@ -78,7 +78,7 @@ func TestTimerHandledThrowYieldsPeerTimerCheckpoint(t *testing.T) {
 }
 
 func TestTimerNextTickHandledThrowYieldsPeerTimerCheckpoint(t *testing.T) {
-	got := runAutoExitProcessScript(t, `
+	got := runPeerTimerCheckpointScript(t, `
 		globalThis.events = [];
 		process.on("uncaughtException", function() { events.push("u"); });
 		setTimeout(function() {
@@ -98,6 +98,32 @@ func TestTimerNextTickHandledThrowYieldsPeerTimerCheckpoint(t *testing.T) {
 	if got != timersFirst && got != immediateFirst {
 		t.Fatalf("handled timer nextTick throw order = %q, want %q or %q", got, timersFirst, immediateFirst)
 	}
+}
+
+func runPeerTimerCheckpointScript(t *testing.T, script string) string {
+	t.Helper()
+	ctx, loop, runtime, adapter := newAutoExitAdapter(t)
+	// The peer must be due in the same timer pass. Separate wall-clock reads
+	// can put these zero-delay (one-millisecond) timers in different ticks,
+	// in which case draining pending ticks before the later peer is valid.
+	now := float64(0)
+	adapter.timerBackendHooks = &timerBackendTestHooks{
+		performanceNow: func() float64 { return now },
+	}
+	if _, err := runtime.RunString(script); err != nil {
+		t.Fatalf("RunString: %v", err)
+	}
+	// Registration is complete before ownership passes to the real loop. Its
+	// native carrier timer and callback/checkpoint scheduling remain active.
+	now = 1
+	if err := loop.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	value, err := runtime.RunString(`events.join(",")`)
+	if err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	return value.String()
 }
 
 func TestProcessBeforeExitHandledThrowRepeatsLifecycle(t *testing.T) {

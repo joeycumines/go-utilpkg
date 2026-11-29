@@ -82,6 +82,34 @@ See [docs/migration.md](docs/migration.md) for migration guidance and diagrams
 showing the adapter setup, callback routing, and Goja runtime ownership
 rules.
 
+## Host cancellation
+
+`adapter.Abort(cause)` permanently stops interpreted JavaScript and requests
+graceful loop shutdown without waiting for it. Cancel the contexts of native
+operations first, then call `Abort`, and wait on `adapter.Done()` to join native
+workers and terminal cleanup. A nil cause means `context.Canceled`. The first
+accepted cause and shutdown-request result are retained across repeated calls.
+An initial call after JavaScript retirement returns
+`eventloop.ErrLoopTerminated` without changing the retired runtime; `Done`
+still waits for the remaining native cleanup and workers.
+
+The adapter stops admitting host callbacks and discards queued JavaScript
+callbacks and Promise jobs. The underlying Goja runtime remains permanently
+aborted even if a host uses its raw accessor or calls `ClearInterrupt()`.
+Go functions already executing must cooperate with cancellation: neither
+Goja nor the adapter can forcibly stop arbitrary native Go code. Accepted
+native workers retain graceful shutdown's join semantics.
+
+Host abort preserves the script's recorded exit code and does not emit
+JavaScript `beforeExit` or `exit` events. Script `process.exit()` and ordinary
+graceful loop shutdown retain their existing event and callback behavior.
+After abort, terminal cleanup releases private timer roots without executing
+user-defined timer accessors or Promise reactions. Still-pending tracked
+Promises reject with `ErrLoopTerminated`, including results that had adopted an
+unresolved thenable. A native settlement observer keeps these results tracked
+without changing rejection handling, while weak registration lets abandoned
+Promises be collected during a long-lived loop.
+
 ## Complete API Reference
 
 After calling `adapter.Bind()`, the following globals are available in JavaScript.

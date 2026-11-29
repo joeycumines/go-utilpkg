@@ -451,7 +451,7 @@ func (a *Adapter) dispatchJSEvent(wrapper *eventTargetWrapper, eventObj *goja.Ob
 }
 
 func (a *Adapter) invokeEventListener(wrapper *eventTargetWrapper, info *eventTargetListenerInfo, eventObj *goja.Object) {
-	if wrapper == nil || info == nil || eventObj == nil {
+	if wrapper == nil || info == nil || eventObj == nil || a.hostAborted() {
 		return
 	}
 	var (

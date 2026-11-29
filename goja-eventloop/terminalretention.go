@@ -68,8 +68,28 @@ func retireTimerState(state *adapterTimer) *adapterTimerPayload {
 	return state.payload.Swap(nil)
 }
 
-// terminateCleanup runs as the terminal runtime owner. JavaScript first severs
-// every TimersList and callback root; Go then retires the carrier and mirrors.
+var timerRootNames = [...]string{
+	"knownTimersById", "timerListMap", "timerListQueue",
+	"immediateHead", "immediateTail", "immediateOutstanding", "immediatePrevious",
+}
+
+// clearAbortedTimerRoots severs private retention without executing JavaScript.
+// Each cell was sealed as a writable own data property at Bind; the object is
+// inaccessible to scripts. Redefinition cannot invoke user accessors or traps.
+func (a *Adapter) clearAbortedTimerRoots() {
+	if a.timerRoots == nil {
+		return
+	}
+	for _, name := range timerRootNames {
+		if err := a.timerRoots.DefineDataProperty(name, goja.Null(), goja.FLAG_TRUE, goja.FLAG_FALSE, goja.FLAG_FALSE); err != nil {
+			panic("goja-eventloop: invalid private timer root: " + name)
+		}
+	}
+}
+
+// terminateCleanup runs as the terminal runtime owner. Ordinary completion
+// clears observable timer fields; host abort retires only private roots and Go
+// mirrors because no user JavaScript may execute after permanent VM abortion.
 func (a *Adapter) terminateCleanup() {
 	if a == nil {
 		return
@@ -98,7 +118,7 @@ func (a *Adapter) terminateCleanup() {
 		}
 	}
 	a.immediatesMu.Unlock()
-	if a.timerTerminator != nil {
+	if a.timerTerminator != nil && !a.hostAborted() {
 		if _, err := a.timerTerminator(
 			goja.Undefined(),
 			a.runtime.NewArray(timerHandles...),
@@ -106,6 +126,13 @@ func (a *Adapter) terminateCleanup() {
 		); err != nil {
 			a.handleHostCallbackResult("timer.terminate", err)
 		}
+	}
+	// Abort may arrive while the ordinary terminator is running. Join its
+	// complete gate/VM publication before native disposal, then seal further
+	// abort requests. All remaining operations avoid user property access and
+	// JavaScript execution, including if the terminator skipped its finally.
+	if a.retireHostJavaScript() {
+		a.clearAbortedTimerRoots()
 	}
 	a.retireTimerBackendCarrier()
 
