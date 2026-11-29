@@ -11,7 +11,7 @@ require (
 	github.com/dkorunic/betteralign v0.16.1 // indirect
 	github.com/google/renameio/v2 v2.0.2 // indirect
 	github.com/grailbio/base v0.0.11 // indirect
-	github.com/joeycumines/grit v0.0.0-20261129030451-0a76118a6c44 // indirect
+	github.com/joeycumines/grit v0.0.0-20261129080607-8add508a9e3b // indirect
 	github.com/joeycumines/simple-command-output-filter v0.2.1 // indirect
 	github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58 // indirect
 	github.com/yuin/goldmark v1.8.7 // indirect
