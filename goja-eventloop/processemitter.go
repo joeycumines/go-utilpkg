@@ -307,7 +307,7 @@ const processEmitterFactorySource = `
       events[type] = existing;
     } else {
       existing = ensureMutableListenerArray(events, type, existing);
-      existing.push(listener);
+      existing[existing.length] = listener;
     }
     if (existing !== undefined) {
       const maximum = maxListeners(this);
@@ -324,14 +324,13 @@ const processEmitterFactorySource = `
     if (!this.fired) {
       this.target.removeListener(this.type, this.wrapFn);
       this.fired = true;
-      if (arguments.length === 0) return this.listener.call(this.target);
       return ReflectApply(this.listener, this.target, arguments);
     }
   }
 
   function onceWrap(target, type, listener) {
     const state = { fired: false, wrapFn: undefined, target, type, listener };
-    const wrapped = onceWrapper.bind(state);
+    const wrapped = ReflectApply(FunctionPrototypeBind, onceWrapper, [state]);
     wrapped.listener = listener;
     state.wrapFn = wrapped;
     return wrapped;
@@ -345,7 +344,7 @@ const processEmitterFactorySource = `
 
   function spliceOne(list, index) {
     for (; index + 1 < list.length; index++) list[index] = list[index + 1];
-    list.pop();
+    list.length = list.length - 1;
   }
 
   function removeListener(type, listener) {
@@ -370,20 +369,21 @@ const processEmitterFactorySource = `
         this.emit("removeListener", type, list.listener || listener);
       }
     } else if (typeof list !== "function") {
-      list = ensureMutableListenerArray(events, type, list);
       let position = -1;
+      let originalListener;
       for (let index = list.length - 1; index >= 0; index--) {
         if (list[index] === listener || list[index].listener === listener) {
+          originalListener = list[index].listener;
           position = index;
           break;
         }
       }
       if (position < 0) return this;
-      if (position === 0) list.shift();
-      else spliceOne(list, position);
+      list = ensureMutableListenerArray(events, type, list);
+      spliceOne(list, position);
       if (list.length === 1) events[type] = list[0];
       if (events.removeListener !== undefined) {
-        this.emit("removeListener", type, listener);
+        this.emit("removeListener", type, originalListener || listener);
       }
     }
     return this;
@@ -394,7 +394,11 @@ const processEmitterFactorySource = `
     const events = this._events;
     if (events !== undefined) {
       if (doError && events[kErrorMonitor] !== undefined) {
-        this.emit(kErrorMonitor, ...args);
+        const monitorArgs = [kErrorMonitor];
+        for (let index = 0; index < args.length; index++) {
+          monitorArgs[index + 1] = args[index];
+        }
+        ReflectApply(this.emit, this, monitorArgs);
       }
       doError &&= events.error === undefined;
     } else if (!doError) {

@@ -1,7 +1,9 @@
 package gojaeventloop
 
 import (
+	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -262,6 +264,7 @@ func TestNodeTimerListShapeAndRefreshSingleRead(t *testing.T) {
 		Object.defineProperty(refreshed, "_idleTimeout", {
 			configurable: true,
 			get() { refreshReads++; return 200.75; },
+			set() {},
 		});
 		refreshed.refresh();
 	`); err != nil {
@@ -321,5 +324,129 @@ func TestNodeTimerGenerationIdentitySurvivesMicrotaskTombstone(t *testing.T) {
 	`)
 	if got != "same,retired" {
 		t.Fatalf("timer-list generation identity = %q, want %q", got, "same,retired")
+	}
+}
+
+func TestTimerUnenrollGetterOnlyIdleTimeoutThrowsAndRetires(t *testing.T) {
+	_, loop, runtime, adapter := newAutoExitAdapter(t)
+	v, err := runtime.RunString(`
+		const handle = setTimeout(function() {}, 10000);
+		Object.defineProperty(handle, "_idleTimeout", {
+			configurable: true,
+			get() { return 10000; },
+		});
+		let threw = "";
+		try {
+			clearTimeout(handle);
+		} catch (e) {
+			threw = e.name;
+		}
+		threw;
+	`)
+	if err != nil {
+		t.Fatalf("script failed: %v", err)
+	}
+	if got := v.String(); got != "TypeError" {
+		t.Fatalf("clearTimeout on getter-only _idleTimeout threw %q, want TypeError", got)
+	}
+	// Verify native timer was retired despite the throw so the loop auto-exits promptly.
+	adapter.timersMu.Lock()
+	remaining := len(adapter.timers)
+	adapter.timersMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("remaining native timers = %d, want 0 (nativeRetired must run in finally)", remaining)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := loop.Run(ctx); err != nil {
+		t.Fatalf("loop.Run failed: %v", err)
+	}
+}
+
+func TestTimerBackendNaNExpiryDoesNotSpin(t *testing.T) {
+	_, loop, runtime, adapter := newAutoExitAdapter(t)
+	adapter.timerProcessor = func(goja.Value, ...goja.Value) (goja.Value, error) {
+		return runtime.ToValue(math.NaN()), nil
+	}
+	wake := newTimerBackendWake(time.Now(), true)
+	adapter.timersMu.Lock()
+	adapter.timerBackendWake = wake
+	adapter.timersMu.Unlock()
+
+	adapter.runTimerBackendWake(wake)
+
+	adapter.timersMu.Lock()
+	nextWake := adapter.timerBackendWake
+	adapter.timersMu.Unlock()
+	if nextWake != nil {
+		t.Fatal("NaN expiry scheduled a follow-up timer instead of retiring carrier")
+	}
+	_ = loop.Close()
+}
+
+func TestTimerBackendPersistentThrowDoesNotDeadlockShutdown(t *testing.T) {
+	loop, err := goeventloop.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := goja.New()
+	adapter, err := New(loop, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Bind(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.RunString(`process.on("uncaughtException", function() {});`); err != nil {
+		t.Fatal(err)
+	}
+	threwOnce := make(chan struct{}, 1)
+	adapter.timerProcessor = func(goja.Value, ...goja.Value) (goja.Value, error) {
+		select {
+		case threwOnce <- struct{}{}:
+		default:
+		}
+		return nil, errors.New("persistent timerProcessor boom")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- loop.Run(ctx) }()
+
+	if err := adapter.Submit(func(*goja.Runtime) {
+		_ = adapter.scheduleTimerBackend(1)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	awaitTimerBackendTestSignal(t, threwOnce, "persistent timerProcessor throw")
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer shutdownCancel()
+	if err := loop.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("Shutdown deadlocked under persistent timerProcessor throws: %v", err)
+	}
+	<-runDone
+}
+
+func TestTimerBackendPublishFailureSkipsDeadPredecessor(t *testing.T) {
+	_, loop, _, adapter := newAutoExitAdapter(t)
+	if err := loop.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadPred := newTimerBackendWake(time.Now().Add(time.Hour), true)
+	deadPred.id = 0 // never published / canceled
+	wake := newTimerBackendWake(time.Now().Add(time.Minute), true)
+	adapter.timersMu.Lock()
+	adapter.timerBackendWake = wake
+	adapter.timersMu.Unlock()
+
+	_ = adapter.publishTimerBackend(timerBackendReservation{wake: wake, predecessor: deadPred})
+
+	adapter.timersMu.Lock()
+	got := adapter.timerBackendWake
+	adapter.timersMu.Unlock()
+	if got != nil {
+		t.Fatalf("publishTimerBackend restored dead predecessor with id==0: %+v", got)
 	}
 }

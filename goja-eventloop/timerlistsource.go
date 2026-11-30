@@ -218,22 +218,25 @@ const timerListFactorySource = `
   function unenroll(item) {
     if (item._destroyed) return;
     item._destroyed = true;
-    if (item[kHasPrimitive]) delete roots.knownTimersById[item[asyncId]];
-    void item[asyncId];
-    remove(item);
-    const refed = item[kRefed];
-    if (refed) {
-      const msecs = mathTrunc(item._idleTimeout);
-      const list = roots.timerListMap[msecs];
-      if (list !== undefined && list._idleNext === list) {
-        roots.timerListQueue.removeAt(list.priorityQueuePosition);
-        delete roots.timerListMap[list.msecs];
-        timerListCount--;
+    try {
+      if (item[kHasPrimitive]) delete roots.knownTimersById[item[asyncId]];
+      void item[asyncId];
+      remove(item);
+      const refed = item[kRefed];
+      if (refed) {
+        const msecs = mathTrunc(item._idleTimeout);
+        const list = roots.timerListMap[msecs];
+        if (list !== undefined && list._idleNext === list) {
+          roots.timerListQueue.removeAt(list.priorityQueuePosition);
+          delete roots.timerListMap[list.msecs];
+          timerListCount--;
+        }
+        decRefCount();
       }
-      decRefCount();
+      item._idleTimeout = -1;
+    } finally {
+      nativeRetired(item);
     }
-    safely(() => { item._idleTimeout = -1; });
-    nativeRetired(item);
   }
 
   function clearTimer(timer) {

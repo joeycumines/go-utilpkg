@@ -131,7 +131,7 @@ func (a *Adapter) TrackPromise(ctx context.Context, run func(ctx context.Context
 				stack := captureWorkerStack()
 				if err := a.submitTrackedSettlement(entry, true, func(rt *goja.Runtime) any {
 					return rt.NewGoError(fmt.Errorf("goja-eventloop: TrackPromise callback panicked: %v\n%s", recovered, stack))
-				}, rawResolve, rawReject); err != nil {
+				}, nativePromise, rawResolve, rawReject); err != nil {
 					// Submit rejected (terminal) — bridge remains in pendingBridges for sweep to dispose.
 				}
 			}
@@ -139,7 +139,7 @@ func (a *Adapter) TrackPromise(ctx context.Context, run func(ctx context.Context
 		run(ctx, trackedSettlement{
 			adapter: a,
 			settle: func(rejected bool, produce func(*goja.Runtime) any) error {
-				return a.submitTrackedSettlement(entry, rejected, produce, rawResolve, rawReject)
+				return a.submitTrackedSettlement(entry, rejected, produce, nativePromise, rawResolve, rawReject)
 			},
 		})
 		return nil, nil
@@ -263,7 +263,7 @@ func (a *Adapter) claimTrackedBridge(entry *trackedBridge) bool {
 // an untyped-nil product fulfills
 // undefined per the TrackedSettlement contract — a raw nil would otherwise
 // convert to JS null.
-func (a *Adapter) submitTrackedSettlement(entry *trackedBridge, rejected bool, produce func(*goja.Runtime) any, rawResolve, rawReject func(any) error) error {
+func (a *Adapter) submitTrackedSettlement(entry *trackedBridge, rejected bool, produce func(*goja.Runtime) any, nativePromise *goja.Promise, rawResolve, rawReject func(any) error) error {
 	if !a.claimTrackedBridge(entry) {
 		return goeventloop.ErrLoopTerminated
 	}
@@ -284,7 +284,7 @@ func (a *Adapter) submitTrackedSettlement(entry *trackedBridge, rejected bool, p
 				return value
 			}
 		}
-		a.runPromiseSettlement(a.runtime, produce, rejected, rawResolve, rawReject)
+		a.runPromiseSettlement(a.runtime, produce, rejected, nativePromise, rawResolve, rawReject)
 	})
 	if err != nil {
 		return err

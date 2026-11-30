@@ -197,12 +197,13 @@ func (a *Adapter) bindAbortSignalStatics(abortSignalObj *goja.Object) error {
 	// AbortSignal.any(signals)
 	// Creates a composite signal that aborts when any input signal aborts
 	if err := defineWebMethod(a.runtime, abortSignalObj, "any", 1, true, func(call goja.FunctionCall) goja.Value {
-		signals := a.abortSignalSequence(call.Argument(0))
+		signals, signalObjects := a.abortSignalSequence(call.Argument(0))
 
 		composite, compositeObject := a.newAbortSignal()
 		for _, sig := range signals {
 			if sig.aborted {
 				markAbortSignal(composite, sig.reason)
+				runtime.KeepAlive(signalObjects)
 				return compositeObject
 			}
 		}
@@ -217,6 +218,7 @@ func (a *Adapter) bindAbortSignalStatics(abortSignalObj *goja.Object) error {
 				a.linkAbortSignal(source, composite)
 			}
 		}
+		runtime.KeepAlive(signalObjects)
 		return compositeObject
 	}); err != nil {
 		return fmt.Errorf("bind AbortSignal.any: %w", err)

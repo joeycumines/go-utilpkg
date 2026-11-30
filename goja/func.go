@@ -429,6 +429,16 @@ func (f *baseJsFuncObject) __call(args []Value, newTarget, this Value) (Value, *
 	vm.pushTryFrame(tryPanicMarker, -1)
 	defer vm.popTryFrame()
 
+	var needPop bool
+	if vm.prg != nil {
+		vm.pushCtx()
+		vm.callStack = append(vm.callStack, context{pc: -2}) // extra frame so that run() halts after ret
+		needPop = true
+	} else {
+		vm.pushCtx()
+		vm.callStack[len(vm.callStack)-1].pc = -2
+	}
+
 	vm.stack.expand(vm.sp + len(args) + 1)
 	vm.stack[vm.sp] = f.val
 	vm.sp++
@@ -441,16 +451,6 @@ func (f *baseJsFuncObject) __call(args []Value, newTarget, this Value) (Value, *
 			vm.stack[vm.sp] = _undefined
 		}
 		vm.sp++
-	}
-
-	var needPop bool
-	if vm.prg != nil {
-		vm.pushCtx()
-		vm.callStack = append(vm.callStack, context{pc: -2}) // extra frame so that run() halts after ret
-		needPop = true
-	} else {
-		vm.pc = -2
-		vm.pushCtx()
 	}
 
 	vm.args = len(args)

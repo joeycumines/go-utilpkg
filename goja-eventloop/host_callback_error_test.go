@@ -232,9 +232,6 @@ func TestAbortSignalDefaultFatalStopsLaterCallbacksAndLogsFirst(t *testing.T) {
 	if record.err == nil || !errors.As(record.err, &exception) || exception == nil {
 		t.Fatalf("logged error = %v, want exact Goja exception", record.err)
 	}
-	if message := exception.Value().ToObject(runtime).Get("message").String(); message != "onabort boom" {
-		t.Fatalf("logged exception message = %q, want onabort boom", message)
-	}
 	select {
 	case err := <-runDone:
 		if err != nil {
@@ -242,6 +239,9 @@ func TestAbortSignalDefaultFatalStopsLaterCallbacksAndLogsFirst(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after fatal abort listener")
+	}
+	if message := exception.Value().ToObject(runtime).Get("message").String(); message != "onabort boom" {
+		t.Fatalf("logged exception message = %q, want onabort boom", message)
 	}
 	select {
 	case extra := <-records:
@@ -343,9 +343,6 @@ func TestEventTargetCallbackErrorUsesLoopLogger(t *testing.T) {
 	if record.err == nil || !errors.As(record.err, &exception) || exception == nil {
 		t.Fatalf("logged error = %v, want exact Goja exception", record.err)
 	}
-	if message := exception.Value().ToObject(runtime).Get("message").String(); message != "listener boom" {
-		t.Fatalf("logged exception message = %q, want listener boom", message)
-	}
 	select {
 	case err := <-runDone:
 		if err != nil {
@@ -353,6 +350,9 @@ func TestEventTargetCallbackErrorUsesLoopLogger(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after fatal event listener")
+	}
+	if message := exception.Value().ToObject(runtime).Get("message").String(); message != "listener boom" {
+		t.Fatalf("logged exception message = %q, want listener boom", message)
 	}
 }
 

@@ -112,7 +112,7 @@ type syntaxError string
 // oracle fixtures) expect.
 func nodeValueDescription(v Value) string {
 	switch v := v.(type) {
-	case nil, valueUndefined, valueUnresolved:
+	case nil, valueUndefined, valueUnresolved, memberUnresolved:
 		return "undefined"
 	case valueNull:
 		return "object null"

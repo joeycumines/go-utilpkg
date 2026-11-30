@@ -490,8 +490,8 @@ func (r *Runtime) newPromiseCapability(c *Object) *promiseCapability {
 		reject := _undefined
 		executor := r.newNativeFunc(func(call FunctionCall) Value {
 			// GetCapabilitiesExecutor: calling the executor with undefined
-			// arguments any number of times is fine; calling it again with a
-			// non-undefined argument throws a TypeError.
+			// arguments any number of times is fine; once either resolve or
+			// reject is non-undefined, any subsequent call throws a TypeError.
 			if resolve != _undefined || reject != _undefined {
 				panic(r.NewTypeError("Promise executor has already been invoked with non-undefined arguments"))
 			}
@@ -501,7 +501,7 @@ func (r *Runtime) newPromiseCapability(c *Object) *promiseCapability {
 			if arg := call.Argument(1); arg != _undefined {
 				reject = arg
 			}
-			return nil
+			return _undefined
 		}, "", 2)
 		pcap.promise = r.toConstructor(c)([]Value{executor}, c)
 		if _, ok := assertCallable(resolve); !ok {
@@ -769,7 +769,7 @@ func (r *Runtime) promise_try(call FunctionCall) Value {
 			pcap.reject(ex.val)
 			return pcap.promise
 		}
-		pcap.resolve(result)
+		pcap.resolve(nilSafe(result))
 		return pcap.promise
 	}
 	pcap.reject(r.nodeNotAFunctionTypeError(call.Argument(0)))

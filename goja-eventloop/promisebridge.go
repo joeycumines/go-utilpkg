@@ -27,6 +27,7 @@ type promiseSettlementState struct {
 
 type promiseSettlementPayload struct {
 	adapter *Adapter
+	promise *goja.Promise
 	resolve func(any) error
 	reject  func(any) error
 }
@@ -46,6 +47,7 @@ func (a *Adapter) NewPromise() (goja.Value, *PromiseSettler) {
 	state := new(promiseSettlementState)
 	state.payload.Store(&promiseSettlementPayload{
 		adapter: a,
+		promise: promise,
 		resolve: resolve,
 		reject:  reject,
 	})
@@ -83,7 +85,7 @@ func (s *PromiseSettler) settle(result func(*goja.Runtime) any, rejected bool) e
 		return ErrAdapterInvalid
 	}
 	return payload.adapter.Submit(func(runtime *goja.Runtime) {
-		payload.adapter.runPromiseSettlement(runtime, result, rejected, payload.resolve, payload.reject)
+		payload.adapter.runPromiseSettlement(runtime, result, rejected, payload.promise, payload.resolve, payload.reject)
 	})
 }
 
@@ -91,6 +93,7 @@ func (a *Adapter) runPromiseSettlement(
 	runtime *goja.Runtime,
 	result func(*goja.Runtime) any,
 	rejected bool,
+	promise *goja.Promise,
 	resolve func(any) error,
 	reject func(any) error,
 ) {
@@ -103,32 +106,79 @@ func (a *Adapter) runPromiseSettlement(
 		if reason == nil {
 			reason = errPromiseResultExit
 		}
-		if err := reject(reason); err != nil {
-			a.reportPromiseJobError(wrapRuntimeError("reject adapter promise result", err))
+		if err := invokePromiseReaction(reject, reason); err != nil {
+			a.handlePromiseSettlementError(promise, reject, "reject adapter promise result", err)
 		}
 	}()
 	value := invokePromiseResult(runtime, result)
 	var err error
 	if rejected {
-		err = reject(value)
+		err = invokePromiseReaction(reject, value)
 	} else {
-		err = resolve(value)
+		err = invokePromiseReaction(resolve, value)
 	}
 	returned = true
 	if err != nil {
-		// A settlement value that cannot cross into this runtime (for example
-		// a goja.Value owned by another runtime) must reject the promise with
-		// the resulting TypeError rather than merely report a job error, so
-		// the bridge keeps its exactly-once, loop-surviving contract.
-		var exception *goja.Exception
-		if errors.As(err, &exception) && exception.Value() != nil {
-			if rerr := reject(exception.Value()); rerr != nil {
+		if err == errPromiseResultExit && promise != nil && promise.State() == goja.PromiseStatePending {
+			if rerr := invokePromiseReaction(reject, errPromiseResultExit); rerr != nil {
 				a.reportPromiseJobError(wrapRuntimeError("reject adapter promise result", rerr))
 			}
 			return
 		}
-		a.reportPromiseJobError(wrapRuntimeError("settle adapter promise", err))
+		a.handlePromiseSettlementError(promise, reject, "settle adapter promise", err)
 	}
+}
+
+func (a *Adapter) handlePromiseSettlementError(
+	promise *goja.Promise,
+	reject func(any) error,
+	context string,
+	err error,
+) {
+	// A settlement value that cannot cross into this runtime (for example a
+	// goja.Value owned by another runtime) must reject the still-pending
+	// promise with the resulting TypeError rather than merely report a job
+	// error, so the bridge keeps its exactly-once, loop-surviving contract.
+	// Use a direct type assertion so *goja.InterruptedError wrapping a
+	// *goja.Exception is never misclassified as a catchable conversion error,
+	// and only reject when the promise is still pending so post-settlement
+	// hook exceptions are not silently dropped.
+	if exception, ok := err.(*goja.Exception); ok && exception != nil &&
+		exception.Value() != nil && promise != nil && promise.State() == goja.PromiseStatePending {
+		if rerr := invokePromiseReaction(reject, exception.Value()); rerr != nil {
+			a.reportPromiseJobError(wrapRuntimeError("reject adapter promise result", rerr))
+		}
+		return
+	}
+	a.reportPromiseJobError(wrapRuntimeError(context, err))
+}
+
+func invokePromiseReaction(fn func(any) error, value any) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if r == errPromiseResultExit {
+				err = errPromiseResultExit
+				return
+			}
+			panic(r)
+		}
+	}()
+	return invokePromiseReactionInner(fn, value)
+}
+
+func invokePromiseReactionInner(fn func(any) error, value any) (err error) {
+	returned := false
+	defer func() {
+		if panicValue := recover(); panicValue != nil {
+			panic(panicValue)
+		}
+		if !returned {
+			panic(errPromiseResultExit)
+		}
+	}()
+	err = fn(value)
+	returned = true
+	return err
 }
 
 func invokePromiseResult(runtime *goja.Runtime, result func(*goja.Runtime) any) (value any) {

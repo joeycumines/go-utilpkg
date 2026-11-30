@@ -165,3 +165,73 @@ func TestClearStackAndLeaveResetStaleStackPointer(t *testing.T) {
 		t.Fatalf("after leaveAbrupt: sp=%d stackLen=%d, want sp=0 stack=nil", r.vm.sp, len(r.vm.stack))
 	}
 }
+
+func TestPromiseTryNativeNilReturn(t *testing.T) {
+	r := New()
+	if err := r.Set("nativeNil", func(FunctionCall) Value { return nil }); err != nil {
+		t.Fatalf("set nativeNil: %v", err)
+	}
+	v, err := r.RunString(`
+		let resolvedWith = "unset";
+		class CustomPromise {
+			constructor(executor) {
+				executor(
+					function(x) { resolvedWith = Boolean(x); },
+					function() {},
+				);
+			}
+		}
+		class BooleanResolvePromise {
+			constructor(executor) {
+				executor(Boolean, function() {});
+			}
+		}
+		Promise.try.call(CustomPromise, nativeNil);
+		Promise.try.call(BooleanResolvePromise, nativeNil);
+		resolvedWith;
+	`)
+	if err != nil {
+		t.Fatalf("Promise.try with native nil return failed: %v", err)
+	}
+	if v.ToBoolean() {
+		t.Fatalf("resolvedWith = %v, want false", v)
+	}
+}
+
+func TestDirectCallStackOverflowRestoresStackPointerAndPC(t *testing.T) {
+	r := New()
+	fnVal, err := r.RunString(`(function(a) { return a; })`)
+	if err != nil {
+		t.Fatalf("compile fn: %v", err)
+	}
+	fnObj := fnVal.ToObject(r)
+	fn, ok := fnObj.self.assertCallable()
+	if !ok {
+		t.Fatal("function is not callable")
+	}
+
+	r.vm.maxCallStackSize = -1
+	r.vm.pc = 7
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		fn(FunctionCall{This: _undefined, Arguments: []Value{r.ToValue(1)}})
+	}()
+	if _, ok := recovered.(*StackOverflowError); !ok {
+		t.Fatalf("recovered = %T (%v), want *StackOverflowError", recovered, recovered)
+	}
+	if r.vm.sp != 0 {
+		t.Fatalf("vm.sp = %d after pushCtx stack overflow, want 0", r.vm.sp)
+	}
+	if r.vm.pc != 7 {
+		t.Fatalf("vm.pc = %d after pushCtx stack overflow, want 7", r.vm.pc)
+	}
+}
+
+func TestNodeValueDescriptionMemberUnresolved(t *testing.T) {
+	r := New()
+	got := nodeValueDescription(memberUnresolved{valueUnresolved{r: r, ref: "missing"}})
+	if got != "undefined" {
+		t.Fatalf("nodeValueDescription(memberUnresolved) = %q, want %q", got, "undefined")
+	}
+}

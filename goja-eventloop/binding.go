@@ -274,6 +274,9 @@ func (a *Adapter) bindRetained(journal *installationJournal) error {
 	if err := journal.verifyOwnProperties(eventConstructor, []string{"NONE", "CAPTURING_PHASE", "AT_TARGET", "BUBBLING_PHASE"}); err != nil {
 		return fmt.Errorf("failed to verify Event constructor: %w", err)
 	}
+	if err := abortSignalObject.SetPrototype(eventTargetConstructor); err != nil {
+		return fmt.Errorf("failed to bind AbortSignal constructor inheritance: %w", err)
+	}
 	if abortSignalPrototype != nil {
 		if err := abortSignalPrototype.SetPrototype(eventTargetPrototype); err != nil {
 			return fmt.Errorf("failed to bind AbortSignal prototype inheritance: %w", err)
@@ -282,6 +285,9 @@ func (a *Adapter) bindRetained(journal *installationJournal) error {
 	customEventConstructor, err := a.nonCallableWebConstructor(a.customEventConstructor, "CustomEvent")
 	if err != nil {
 		return err
+	}
+	if err := customEventConstructor.SetPrototype(eventConstructor); err != nil {
+		return fmt.Errorf("failed to bind CustomEvent constructor inheritance: %w", err)
 	}
 	if err := journal.setGlobal("CustomEvent", customEventConstructor); err != nil {
 		return err

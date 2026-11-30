@@ -2828,6 +2828,9 @@ func (r *Runtime) RunPromiseJob(job func()) (err error) {
 				}
 				panic(x)
 			}
+		} else if ownsQueue {
+			r.vm.stack = nil
+			r.vm.sp = 0
 		}
 	}()
 	r.vm.checkInterrupt()

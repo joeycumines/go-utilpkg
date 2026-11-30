@@ -2,6 +2,7 @@ package gojaeventloop
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"weak"
@@ -167,19 +168,19 @@ func eventListenerPassive(options goja.Value) bool {
 	return value != nil && value.ToBoolean()
 }
 
-func (a *Adapter) eventListenerSignal(options goja.Value) *abortSignalState {
+func (a *Adapter) eventListenerSignal(options goja.Value) (*abortSignalState, goja.Value) {
 	if options == nil || goja.IsUndefined(options) || goja.IsNull(options) {
-		return nil
+		return nil, nil
 	}
 	obj, ok := options.(*goja.Object)
 	if !ok || obj == nil {
-		return nil
+		return nil, nil
 	}
 	value := obj.Get("signal")
 	if value == nil || goja.IsUndefined(value) || goja.IsNull(value) {
-		return nil
+		return nil, nil
 	}
-	return a.abortSignalValueMessage(value, "addEventListener options.signal must be an AbortSignal")
+	return a.abortSignalValueMessage(value, "addEventListener options.signal must be an AbortSignal"), value
 }
 
 func (a *Adapter) eventTargetAdd(wrapper *eventTargetWrapper, eventType string, callback goja.Value, options goja.Value) *eventTargetListenerInfo {
@@ -188,17 +189,23 @@ func (a *Adapter) eventTargetAdd(wrapper *eventTargetWrapper, eventType string, 
 			panic(a.invalidArgumentTypeError("The \"listener\" argument must be an instance of EventListener. " + a.formatReceivedValue(callback)))
 		}
 	}
-	return a.eventTargetAddConfigured(
+	capture := eventListenerCapture(a.runtime, options)
+	once := eventListenerOnce(a.runtime, options)
+	passive := eventListenerPassive(options)
+	signal, signalValue := a.eventListenerSignal(options)
+	info := a.eventTargetAddConfigured(
 		wrapper,
 		eventType,
 		callback,
-		eventListenerCapture(a.runtime, options),
-		eventListenerOnce(a.runtime, options),
-		eventListenerPassive(options),
+		capture,
+		once,
+		passive,
 		true,
 		false,
-		a.eventListenerSignal(options),
+		signal,
 	)
+	runtime.KeepAlive(signalValue)
+	return info
 }
 
 func (a *Adapter) eventTargetAddConfigured(wrapper *eventTargetWrapper, eventType string, callback goja.Value, capture bool, once bool, passive bool, dedupe bool, eventHandler bool, signal *abortSignalState) *eventTargetListenerInfo {

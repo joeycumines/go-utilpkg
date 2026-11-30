@@ -186,15 +186,20 @@ func (a *Adapter) publishTimerBackend(reservation timerBackendReservation) error
 	})
 	if err != nil {
 		wake.release()
+		var restored *timerBackendWake
 		a.timersMu.Lock()
 		if a.timerBackendWake == wake {
-			if a.exiting.Load() || reservation.predecessor != nil && reservation.predecessor.fired {
+			if a.exiting.Load() || reservation.predecessor == nil || reservation.predecessor.fired || reservation.predecessor.id == 0 {
 				a.timerBackendWake = nil
 			} else {
 				a.timerBackendWake = reservation.predecessor
+				restored = reservation.predecessor
 			}
 		}
 		a.timersMu.Unlock()
+		if restored != nil {
+			a.syncTimerBackendRefReported(restored)
+		}
 		return err
 	}
 	if hooks := a.timerBackendHooks; hooks != nil && hooks.afterNativeSchedule != nil {
@@ -206,6 +211,10 @@ func (a *Adapter) publishTimerBackend(reservation timerBackendReservation) error
 	published := !exiting && a.timerBackendWake == wake
 	if published {
 		wake.id = id
+	}
+	var predecessorID goeventloop.TimerID
+	if published && reservation.predecessor != nil {
+		predecessorID = reservation.predecessor.id
 	}
 	a.timersMu.Unlock()
 	wake.release()
@@ -221,8 +230,8 @@ func (a *Adapter) publishTimerBackend(reservation timerBackendReservation) error
 	if hooks := a.timerBackendHooks; hooks != nil && hooks.afterSuccessorPublication != nil {
 		hooks.afterSuccessorPublication()
 	}
-	if predecessor := reservation.predecessor; predecessor != nil && predecessor.id != 0 {
-		if cancelErr := a.loop.CancelTimer(predecessor.id); cancelErr != nil && !timerBackendBenign(cancelErr) {
+	if predecessorID != 0 {
+		if cancelErr := a.loop.CancelTimer(predecessorID); cancelErr != nil && !timerBackendBenign(cancelErr) {
 			a.reportHostCallbackError("timer.backend.cancel", cancelErr)
 		}
 	}
@@ -260,27 +269,29 @@ func (a *Adapter) runTimerBackendWake(wake *timerBackendWake) {
 		return
 	}
 
-	var expiry float64
 	now := a.timerBackendNow()
-	for !a.exiting.Load() {
-		result, err := a.timerProcessor(goja.Undefined(), a.runtime.ToValue(now))
-		if err != nil {
-			if a.handleHostCallbackResult("timer.backend", err) {
-				if checkpointErr := a.loop.ResumeMicrotaskCheckpoint(); checkpointErr != nil &&
-					!timerBackendBenign(checkpointErr) {
-					a.reportHostCallbackError("timer.backend.checkpoint", checkpointErr)
+	result, err := a.timerProcessor(goja.Undefined(), a.runtime.ToValue(now))
+	if err != nil {
+		if a.handleHostCallbackResult("timer.backend", err) {
+			if checkpointErr := a.loop.ResumeMicrotaskCheckpoint(); checkpointErr != nil &&
+				!timerBackendBenign(checkpointErr) {
+				a.reportHostCallbackError("timer.backend.checkpoint", checkpointErr)
+			}
+			if !a.exiting.Load() {
+				reservation := a.reserveTimerBackend(time.Millisecond)
+				if pubErr := a.publishTimerBackend(reservation); pubErr != nil && !timerBackendBenign(pubErr) {
+					a.reportHostCallbackError("timer.backend", pubErr)
 				}
 			}
-			continue
 		}
-		expiry = result.ToFloat()
-		break
+		return
 	}
 	if a.exiting.Load() {
 		return
 	}
+	expiry := result.ToFloat()
 
-	if expiry == 0 {
+	if expiry == 0 || math.IsNaN(expiry) {
 		a.retireTimerBackendCarrier()
 	} else {
 		a.timersMu.Lock()
@@ -289,7 +300,11 @@ func (a *Adapter) runTimerBackendWake(wake *timerBackendWake) {
 		a.timersMu.Unlock()
 		a.syncTimerBackendRefReported(current)
 
-		reservation := a.reserveTimerBackend(timerBackendDuration(max(math.Abs(expiry)-a.timerBackendNow(), 1)))
+		delayMs := math.Abs(expiry) - a.timerBackendNow()
+		if math.IsNaN(delayMs) || delayMs < 1 {
+			delayMs = 1
+		}
+		reservation := a.reserveTimerBackend(timerBackendDuration(delayMs))
 		if hooks := a.timerBackendHooks; hooks != nil && hooks.afterWakeReservation != nil {
 			hooks.afterWakeReservation()
 		}
