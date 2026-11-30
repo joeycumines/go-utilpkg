@@ -116,6 +116,17 @@ func (a *Adapter) runPromiseSettlement(
 	}
 	returned = true
 	if err != nil {
+		// A settlement value that cannot cross into this runtime (for example
+		// a goja.Value owned by another runtime) must reject the promise with
+		// the resulting TypeError rather than merely report a job error, so
+		// the bridge keeps its exactly-once, loop-surviving contract.
+		var exception *goja.Exception
+		if errors.As(err, &exception) && exception.Value() != nil {
+			if rerr := reject(exception.Value()); rerr != nil {
+				a.reportPromiseJobError(wrapRuntimeError("reject adapter promise result", rerr))
+			}
+			return
+		}
 		a.reportPromiseJobError(wrapRuntimeError("settle adapter promise", err))
 	}
 }

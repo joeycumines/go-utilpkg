@@ -3302,14 +3302,16 @@ func TestPromiseResolveNonPromise(t *testing.T) {
 func TestPromiseTry(t *testing.T) {
 	const SCRIPT = `
 	var p = Promise.resolve(1);
-	assert.sameValue(Promise.try(function () { return p; }), p, "returned promise is passed through");
+	var returned = Promise.try(function () { return p; });
+	assert.sameValue(returned.constructor, Promise, "returned promise keeps the constructor");
+	assert(returned instanceof Promise, "returned value is a promise");
 
 	var called = false;
 	var Ctor = function () { throw new Test262Error(); };
 	assert.throws(Test262Error, function () {
 		Promise.try.call(Ctor, function () { called = true; });
 	});
-	assert(called, "callback is called before the constructor");
+	assert(!called, "callback is not called when the constructor throws");
 
 	var err = new Error();
 	var rejected = Promise.try(function () { throw err; });

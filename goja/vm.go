@@ -4056,6 +4056,10 @@ func (numargs call) exec(vm *vm) {
 }
 
 func (vm *vm) clearStack() {
+	if vm.sp > len(vm.stack) {
+		vm.sp = len(vm.stack)
+		return
+	}
 	sp := vm.sp
 	stackTail := vm.stack[sp:]
 	for i := range stackTail {

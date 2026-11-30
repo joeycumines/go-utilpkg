@@ -232,7 +232,7 @@ const timerListFactorySource = `
       }
       decRefCount();
     }
-    item._idleTimeout = -1;
+    safely(() => { item._idleTimeout = -1; });
     nativeRetired(item);
   }
 

@@ -486,13 +486,14 @@ func (r *Runtime) newPromiseCapability(c *Object) *promiseCapability {
 		pcap.resolveObj, pcap.rejectObj = p.createResolvingFunctions()
 		pcap.promise = p.val
 	} else {
-		var resolve, reject Value
+		resolve := _undefined
+		reject := _undefined
 		executor := r.newNativeFunc(func(call FunctionCall) Value {
-			if resolve != nil {
-				panic(r.NewTypeError("resolve is already set"))
-			}
-			if reject != nil {
-				panic(r.NewTypeError("reject is already set"))
+			// GetCapabilitiesExecutor: calling the executor with undefined
+			// arguments any number of times is fine; calling it again with a
+			// non-undefined argument throws a TypeError.
+			if resolve != _undefined || reject != _undefined {
+				panic(r.NewTypeError("Promise executor has already been invoked with non-undefined arguments"))
 			}
 			if arg := call.Argument(0); arg != _undefined {
 				resolve = arg
@@ -503,10 +504,14 @@ func (r *Runtime) newPromiseCapability(c *Object) *promiseCapability {
 			return nil
 		}, "", 2)
 		pcap.promise = r.toConstructor(c)([]Value{executor}, c)
+		if _, ok := assertCallable(resolve); !ok {
+			panic(r.NewTypeError("Promise resolve or reject function is not callable"))
+		}
+		if _, ok := assertCallable(reject); !ok {
+			panic(r.NewTypeError("Promise resolve or reject function is not callable"))
+		}
 		pcap.resolveObj = r.toObject(resolve)
-		r.toCallable(pcap.resolveObj) // make sure it's callable
 		pcap.rejectObj = r.toObject(reject)
-		r.toCallable(pcap.rejectObj)
 	}
 	return pcap
 }
@@ -752,15 +757,23 @@ func (r *Runtime) promise_try(call FunctionCall) Value {
 	if len(call.Arguments) > 1 {
 		args = call.Arguments[1:]
 	}
-	var result Value
-	if ex := r.vm.try(func() {
-		result = r.toCallable(call.Argument(0))(FunctionCall{This: _undefined, Arguments: args})
-	}); ex != nil {
-		pcap := r.newPromiseCapability(c)
-		pcap.reject(ex.val)
+	// NewPromiseCapability(C) runs before the callback, per spec: a custom
+	// constructor is validated (and its executor invoked) exactly once and
+	// the callback is never called when that fails.
+	pcap := r.newPromiseCapability(c)
+	if fn, ok := assertCallable(call.Argument(0)); ok {
+		var result Value
+		if ex := r.vm.try(func() {
+			result = fn(FunctionCall{This: _undefined, Arguments: args})
+		}); ex != nil {
+			pcap.reject(ex.val)
+			return pcap.promise
+		}
+		pcap.resolve(result)
 		return pcap.promise
 	}
-	return r.promiseResolve(c, result)
+	pcap.reject(r.nodeNotAFunctionTypeError(call.Argument(0)))
+	return pcap.promise
 }
 
 func (r *Runtime) promise_withResolvers(call FunctionCall) Value {

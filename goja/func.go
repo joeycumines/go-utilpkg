@@ -348,7 +348,12 @@ func (f *classFuncObject) _initFields(instance *Object) {
 	}
 	if f.initFields != nil {
 		vm := f.val.runtime.vm
+		sp := vm.sp
 		vm.pushCtx()
+		defer func() {
+			vm.popCtx()
+			vm.sp = sp
+		}()
 		vm.prg = f.initFields
 		vm.stash = f.stash
 		vm.privEnv = f.privEnv
@@ -364,11 +369,9 @@ func (f *classFuncObject) _initFields(instance *Object) {
 		vm.push(instance)
 		vm.pc = 0
 		ex := vm.runTry()
-		vm.popCtx()
 		if ex != nil {
 			panic(ex)
 		}
-		vm.sp -= 2
 	}
 }
 
@@ -423,6 +426,9 @@ func (f *arrowFuncObject) Call(call FunctionCall) Value {
 func (f *baseJsFuncObject) __call(args []Value, newTarget, this Value) (Value, *Exception) {
 	vm := f.val.runtime.vm
 
+	vm.pushTryFrame(tryPanicMarker, -1)
+	defer vm.popTryFrame()
+
 	vm.stack.expand(vm.sp + len(args) + 1)
 	vm.stack[vm.sp] = f.val
 	vm.sp++
@@ -436,9 +442,6 @@ func (f *baseJsFuncObject) __call(args []Value, newTarget, this Value) (Value, *
 		}
 		vm.sp++
 	}
-
-	vm.pushTryFrame(tryPanicMarker, -1)
-	defer vm.popTryFrame()
 
 	var needPop bool
 	if vm.prg != nil {

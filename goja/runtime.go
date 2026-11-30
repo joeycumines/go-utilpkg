@@ -987,7 +987,12 @@ func (r *Runtime) eval(srcVal String, direct, strict bool) Value {
 			}
 		}
 	}
+	sp := vm.sp
 	vm.pushCtx()
+	defer func() {
+		vm.popCtx()
+		vm.sp = sp
+	}()
 	funcObj := _undefined
 	if !direct {
 		vm.stash = &r.global.stash
@@ -1011,11 +1016,9 @@ func (r *Runtime) eval(srcVal String, direct, strict bool) Value {
 	vm.push(nil) // this
 	ex := vm.runTry()
 	retval := vm.result
-	vm.popCtx()
 	if ex != nil {
 		panic(ex)
 	}
-	vm.sp -= 2
 	return retval
 }
 
@@ -1051,11 +1054,10 @@ func (r *Runtime) wrapNativeConstruct(c func(args []Value, proto *Object) *Objec
 }
 
 func (r *Runtime) toCallable(v Value) func(FunctionCall) Value {
-	if call, ok := r.toObject(v).self.assertCallable(); ok {
+	if call, ok := assertCallable(v); ok {
 		return call
 	}
-	r.typeErrorResult(true, "Value is not callable: %s", v.toString())
-	return nil
+	panic(r.nodeNotAFunctionTypeError(v))
 }
 
 func (r *Runtime) checkObjectCoercible(v Value) {
@@ -2837,6 +2839,7 @@ func (r *Runtime) RunPromiseJob(job func()) (err error) {
 		r.vm.prg = nil
 		r.vm.sb = -1
 		r.vm.stack = nil
+		r.vm.sp = 0
 		for len(r.jobQueue) > 0 && !r.leavingAbrupt {
 			// Keep unattempted jobs in the queue so a panicking hook cannot
 			// strand a detached batch. Later jobs remain behind this tail.
@@ -2954,13 +2957,12 @@ func (r *Runtime) toObject(v Value, args ...interface{}) *Object {
 	if len(args) > 0 {
 		panic(r.NewTypeError(args...))
 	} else {
-		var s string
+		// A nil Value can only originate from Go host code; describe it as
+		// undefined, since JavaScript has no representation for nil.
 		if v == nil {
-			s = "undefined"
-		} else {
-			s = v.String()
+			panic(r.NewTypeError("Value is not an object: undefined"))
 		}
-		panic(r.NewTypeError("Value is not an object: %s", s))
+		panic(r.NewTypeError("Value is not an object: %s", v.String()))
 	}
 }
 
@@ -3487,6 +3489,7 @@ func (r *Runtime) leave() {
 			r.promiseJobQueuePriority = false
 		}
 		r.vm.stack = nil
+		r.vm.sp = 0
 	}()
 	for len(r.jobQueue) > 0 {
 		// A reentrant cleanup must not consume or discard the outer
@@ -3526,6 +3529,7 @@ func (r *Runtime) leaveAbruptInternal(preserveInterrupt bool) {
 	// cleanup owns these and will transfer work added by a reentrant hook.
 	if r.leavingAbrupt {
 		r.vm.stack = nil
+		r.vm.sp = 0
 		r.vm.prg = nil
 		r.vm.sb = -1
 		return
@@ -3533,6 +3537,7 @@ func (r *Runtime) leaveAbruptInternal(preserveInterrupt bool) {
 	// A hook may synchronously reenter after a native panic. The abandoned
 	// program and operand stack must not be visible to that new entry.
 	r.vm.stack = nil
+	r.vm.sp = 0
 	r.vm.prg = nil
 	r.vm.sb = -1
 	r.leavingAbrupt = true
@@ -3542,6 +3547,7 @@ func (r *Runtime) leaveAbruptInternal(preserveInterrupt bool) {
 		r.jobQueue = nil
 		r.promiseJobQueuePriority = false
 		r.vm.stack = nil
+		r.vm.sp = 0
 		r.vm.prg = nil
 		r.vm.sb = -1
 		if !preserveInterrupt {

@@ -93,8 +93,7 @@ func TestAdapterAbort_QueuedSubmitAndNativeWorkerJoin(t *testing.T) {
 	defer workerOnce.Do(func() { close(workerRelease) })
 	var pending *goja.Promise
 	var callbackCalls, conversionCalls atomic.Int32
-	workerCtx, cancelWorker := context.WithCancel(context.Background())
-	defer cancelWorker()
+	workerCtx := t.Context()
 	workerContextErr := make(chan error, 1)
 	settlementErr := make(chan error, 1)
 	if err := a.Submit(func(vm *goja.Runtime) {
