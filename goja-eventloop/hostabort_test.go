@@ -464,3 +464,107 @@ func TestAdapterAbort_RefusesAfterJavaScriptRetirement(t *testing.T) {
 	}
 	runtime.KeepAlive(promise)
 }
+
+func TestAdapterAbort_ExceptionCauseDoesNotLogHostCallbackFailure(t *testing.T) {
+	// Create a *goja.Exception to use as the Abort cause so errors.AsType[*goja.Exception]
+	// matches the *goja.InterruptedError carrying the abort request.
+	_, causeErr := goja.New().RunString(`throw new Error("abort exception cause")`)
+	var causeException *goja.Exception
+	if !errors.As(causeErr, &causeException) || causeException == nil {
+		t.Fatalf("expected *goja.Exception cause, got %T (%v)", causeErr, causeErr)
+	}
+
+	newLoggedAbortAdapter := func(t *testing.T) (*Adapter, <-chan adapterDiagnosticLogRecord) {
+		t.Helper()
+		loop, records := newAdapterDiagnosticLoggedLoop(t)
+		a, err := New(loop, goja.New())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Bind(); err != nil {
+			t.Fatal(err)
+		}
+		runDone := make(chan error, 1)
+		go func() { runDone <- loop.Run(context.Background()) }()
+		t.Cleanup(func() {
+			if err := a.Abort(causeException); err != nil && !errors.Is(err, goeventloop.ErrLoopTerminated) {
+				t.Errorf("cleanup Abort: %v", err)
+			}
+			awaitHostAbort(t, a.Done(), "terminal cleanup")
+			<-runDone
+		})
+		return a, records
+	}
+
+	t.Run("callHostCallbackGated", func(t *testing.T) {
+		a, records := newLoggedAbortAdapter(t)
+		ready := make(chan struct{})
+		if err := a.Submit(func(vm *goja.Runtime) {
+			_ = vm.Set("ready", func() { close(ready) })
+			_, err := vm.RunString(`queueMicrotask(function() { ready(); while (true) {} });`)
+			if err != nil {
+				t.Error(err)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		awaitHostAbort(t, ready, "host callback entry")
+		if err := a.Abort(causeException); err != nil {
+			t.Fatal(err)
+		}
+		awaitHostAbort(t, a.Done(), "abort completion")
+		select {
+		case rec := <-records:
+			t.Fatalf("spurious host callback error log on Abort with *goja.Exception cause: %#v", rec)
+		default:
+		}
+	})
+
+	t.Run("emitProcessOutcome", func(t *testing.T) {
+		a, records := newLoggedAbortAdapter(t)
+		ready := make(chan struct{})
+		if err := a.Submit(func(vm *goja.Runtime) {
+			_ = vm.Set("ready", func() { close(ready) })
+			_, err := vm.RunString(`process.on("customAbortTest", function() { ready(); while (true) {} });`)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = a.emitProcessOutcome("customAbortTest")
+		}); err != nil {
+			t.Fatal(err)
+		}
+		awaitHostAbort(t, ready, "process listener entry")
+		if err := a.Abort(causeException); err != nil {
+			t.Fatal(err)
+		}
+		awaitHostAbort(t, a.Done(), "abort completion")
+		select {
+		case rec := <-records:
+			t.Fatalf("spurious process event error log on Abort with *goja.Exception cause: %#v", rec)
+		default:
+		}
+	})
+
+	t.Run("handleHostCallbackError", func(t *testing.T) {
+		a, records := newLoggedAbortAdapter(t)
+		ready := make(chan struct{})
+		if err := a.Submit(func(vm *goja.Runtime) {
+			_ = vm.Set("ready", func() { close(ready) })
+			_, err := vm.RunString(`ready(); while (true) {}`)
+			a.handleHostCallbackError("direct", err, "uncaughtException")
+		}); err != nil {
+			t.Fatal(err)
+		}
+		awaitHostAbort(t, ready, "direct script entry")
+		if err := a.Abort(causeException); err != nil {
+			t.Fatal(err)
+		}
+		awaitHostAbort(t, a.Done(), "abort completion")
+		select {
+		case rec := <-records:
+			t.Fatalf("spurious handleHostCallbackError log on Abort with *goja.Exception cause: %#v", rec)
+		default:
+		}
+	})
+}

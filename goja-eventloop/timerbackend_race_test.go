@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -409,8 +410,7 @@ func TestTimerBackendPersistentThrowDoesNotDeadlockShutdown(t *testing.T) {
 		return nil, errors.New("persistent timerProcessor boom")
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	runDone := make(chan error, 1)
 	go func() { runDone <- loop.Run(ctx) }()
 
@@ -449,4 +449,147 @@ func TestTimerBackendPublishFailureSkipsDeadPredecessor(t *testing.T) {
 	if got != nil {
 		t.Fatalf("publishTimerBackend restored dead predecessor with id==0: %+v", got)
 	}
+}
+
+func TestTimerBackendPublishFailurePreservesInFlightPredecessor(t *testing.T) {
+	t.Run("in_flight_predecessor_survives_and_fires", func(t *testing.T) {
+		_, loop, runtime, adapter := newAutoExitAdapter(t)
+		adapter.setTimerBackendRef(true)
+
+		// Register a real JS timer so we can verify it actually fires once the
+		// in-flight predecessor completes publication.
+		fired := make(chan struct{}, 1)
+		if err := runtime.Set("onFired", func() {
+			select {
+			case fired <- struct{}{}:
+			default:
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runtime.RunString(`setTimeout(onFired, 30);`); err != nil {
+			t.Fatal(err)
+		}
+		adapter.retireTimerBackendCarrier()
+
+		predScheduled := make(chan struct{})
+		releasePred := make(chan struct{})
+		scheduleErr := errors.New("transient schedule failure")
+		calls := 0
+		adapter.timerBackendHooks = &timerBackendTestHooks{
+			scheduleControlTimer: func(delay time.Duration, refed bool, fn func()) (goeventloop.TimerID, error) {
+				calls++
+				if calls == 1 {
+					if refed {
+						return loop.ScheduleControlTimer(delay, fn)
+					}
+					return loop.ScheduleControlTimerUnrefed(delay, fn)
+				}
+				return 0, scheduleErr
+			},
+			afterNativeSchedule: func() {
+				close(predScheduled)
+				<-releasePred
+			},
+		}
+
+		predDone := make(chan error, 1)
+		go func() { predDone <- adapter.scheduleTimerBackend(40) }()
+		awaitTimerBackendTestSignal(t, predScheduled, "in-flight predecessor native schedule")
+
+		// Predecessor is in flight with id==0; successor reserves an earlier
+		// deadline and fails to schedule.
+		if err := adapter.scheduleTimerBackend(10); !errors.Is(err, scheduleErr) {
+			close(releasePred)
+			t.Fatalf("successor publish error = %v, want %v", err, scheduleErr)
+		}
+
+		// Release predecessor; it must still own a.timerBackendWake and publish.
+		close(releasePred)
+		if err := <-predDone; err != nil {
+			t.Fatalf("predecessor publish error = %v", err)
+		}
+		adapter.timerBackendHooks = nil
+
+		adapter.timersMu.Lock()
+		wake := adapter.timerBackendWake
+		adapter.timersMu.Unlock()
+		if wake == nil || wake.id == 0 {
+			t.Fatalf("in-flight predecessor was lost after successor failure: wake=%+v", wake)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := loop.Run(ctx); err != nil {
+			t.Fatalf("loop.Run: %v", err)
+		}
+		select {
+		case <-fired:
+		default:
+			t.Fatal("pending JS timer never fired after in-flight predecessor survived")
+		}
+	})
+
+	t.Run("abandoned_predecessor_is_not_restored", func(t *testing.T) {
+		_, loop, _, adapter := newAutoExitAdapter(t)
+		adapter.setTimerBackendRef(true)
+
+		predScheduled := make(chan struct{})
+		releasePred := make(chan struct{})
+		succReserved := make(chan struct{})
+		releaseSucc := make(chan struct{})
+		scheduleErr := errors.New("transient schedule failure")
+		var reservations atomic.Int32
+		var schedules atomic.Int32
+
+		adapter.timerBackendHooks = &timerBackendTestHooks{
+			scheduleControlTimer: func(delay time.Duration, refed bool, fn func()) (goeventloop.TimerID, error) {
+				if schedules.Add(1) == 1 {
+					return loop.ScheduleControlTimer(delay, fn)
+				}
+				return 0, scheduleErr
+			},
+			afterNativeSchedule: func() {
+				close(predScheduled)
+				<-releasePred
+			},
+			afterSuccessorReservation: func() {
+				if reservations.Add(1) == 2 {
+					close(succReserved)
+					<-releaseSucc
+				}
+			},
+		}
+
+		predDone := make(chan error, 1)
+		go func() { predDone <- adapter.scheduleTimerBackend(80) }()
+		awaitTimerBackendTestSignal(t, predScheduled, "predecessor schedule")
+
+		succDone := make(chan error, 1)
+		go func() { succDone <- adapter.scheduleTimerBackend(10) }()
+		awaitTimerBackendTestSignal(t, succReserved, "successor reservation")
+
+		// Let predecessor finish while successor owns timerBackendWake:
+		// predecessor sees !published, marks itself dead, and cancels its timer.
+		close(releasePred)
+		if err := <-predDone; err != nil {
+			close(releaseSucc)
+			t.Fatalf("superseded predecessor error = %v", err)
+		}
+
+		// Now let successor fail schedule: it must NOT restore the dead predecessor.
+		close(releaseSucc)
+		if err := <-succDone; !errors.Is(err, scheduleErr) {
+			t.Fatalf("successor error = %v, want %v", err, scheduleErr)
+		}
+		adapter.timerBackendHooks = nil
+
+		adapter.timersMu.Lock()
+		wake := adapter.timerBackendWake
+		adapter.timersMu.Unlock()
+		if wake != nil {
+			t.Fatalf("abandoned dead predecessor was restored: %+v", wake)
+		}
+		_ = loop.Close()
+	})
 }

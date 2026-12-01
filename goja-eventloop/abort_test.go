@@ -905,3 +905,55 @@ func TestAbortSignalDispatchStopsOnProcessExit(t *testing.T) {
 		t.Fatalf("abort dispatch trace after process.exit = %q, want %q", got, "root-1")
 	}
 }
+
+func TestAbortDispatchNonHostInterruptDoesNotHaltChain(t *testing.T) {
+	// Produce a real *goja.InterruptedError from an unrelated runtime so the
+	// test adapter itself is neither exiting nor host-aborted.
+	foreignRT := goja.New()
+	foreignRT.Interrupt("foreign-interrupt")
+	_, foreignErr := foreignRT.RunString(`while (true) {}`)
+	foreignInterrupt, ok := foreignErr.(*goja.InterruptedError)
+	if !ok || foreignInterrupt == nil {
+		t.Fatalf("expected *goja.InterruptedError from foreign runtime, got %T (%v)", foreignErr, foreignErr)
+	}
+
+	_, loop, rt, adapter := newAutoExitAdapter(t)
+	defer func() { _ = loop.Close() }()
+
+	var trace []string
+	if err := rt.Set("record", func(step string) {
+		trace = append(trace, step)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.RunString(`
+		globalThis.c = new AbortController();
+		globalThis.dep = AbortSignal.any([c.signal]);
+		c.signal.addEventListener("abort", function() { record("root-event"); });
+		dep.addEventListener("abort", function() { record("dep-event"); });
+	`); err != nil {
+		t.Fatalf("setup script: %v", err)
+	}
+
+	signalVal := rt.Get("c").ToObject(rt).Get("signal")
+	if _, aborted, ok := adapter.TrackAbortSignal(signalVal, func() {
+		trace = append(trace, "alg-1")
+		panic(foreignInterrupt)
+	}); !ok || aborted {
+		t.Fatalf("TrackAbortSignal alg-1 = (aborted=%v, ok=%v), want (false, true)", aborted, ok)
+	}
+	if _, aborted, ok := adapter.TrackAbortSignal(signalVal, func() {
+		trace = append(trace, "alg-2")
+	}); !ok || aborted {
+		t.Fatalf("TrackAbortSignal alg-2 = (aborted=%v, ok=%v), want (false, true)", aborted, ok)
+	}
+
+	_, runErr := rt.RunString(`c.abort("reason")`)
+	if runErr != foreignInterrupt {
+		t.Fatalf("c.abort error = %#v, want foreign *goja.InterruptedError", runErr)
+	}
+	want := "alg-1,alg-2,root-event,dep-event"
+	if got := strings.Join(trace, ","); got != want {
+		t.Fatalf("abort dispatch trace = %q, want %q", got, want)
+	}
+}

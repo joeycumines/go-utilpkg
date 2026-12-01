@@ -221,7 +221,7 @@ func (a *Adapter) runAbortSignalDispatches(dispatches []*abortSignalDispatch) {
 	}()
 
 	for _, dispatch := range dispatches {
-		if a.exiting.Load() || (panicState.panicked && isAbortInterrupt(panicState.value)) {
+		if a.exiting.Load() {
 			break
 		}
 		a.runAbortSignalDispatch(dispatch, &panicState)
@@ -232,20 +232,12 @@ func (a *Adapter) runAbortSignalDispatches(dispatches []*abortSignalDispatch) {
 	}
 }
 
-func isAbortInterrupt(value any) bool {
-	if value == nil {
-		return false
-	}
-	_, ok := value.(*goja.InterruptedError)
-	return ok
-}
-
 func (a *Adapter) runAbortSignalDispatch(dispatch *abortSignalDispatch, panicState *abortSignalPanicState) {
 	if dispatch == nil || dispatch.state == nil || dispatch.completed {
 		return
 	}
 	for index, algorithm := range dispatch.algorithms {
-		if a.exiting.Load() || (panicState.panicked && isAbortInterrupt(panicState.value)) {
+		if a.exiting.Load() {
 			return
 		}
 		dispatch.algorithms[index] = nil
@@ -260,7 +252,7 @@ func (a *Adapter) runAbortSignalDispatch(dispatch *abortSignalDispatch, panicSta
 		}
 	}
 	dispatch.algorithms = nil
-	if a.exiting.Load() || (panicState.panicked && isAbortInterrupt(panicState.value)) {
+	if a.exiting.Load() {
 		return
 	}
 	panicState.capture(invokeAbortSignalStep(func() {

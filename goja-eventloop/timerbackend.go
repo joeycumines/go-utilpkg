@@ -20,6 +20,7 @@ type timerBackendWake struct {
 	readyOnce sync.Once
 	refed     bool
 	fired     bool
+	dead      bool
 }
 
 func newTimerBackendWake(deadline time.Time, refed bool) *timerBackendWake {
@@ -53,6 +54,7 @@ type timerBackendTestHooks struct {
 	afterAbortRemoval         func()
 	afterCleanupRegistration  func()
 	performanceNow            func() float64
+	scheduleControlTimer      func(delay time.Duration, refed bool, fn func()) (goeventloop.TimerID, error)
 }
 
 type timerBackendReservation struct {
@@ -176,20 +178,28 @@ func (a *Adapter) publishTimerBackend(reservation timerBackendReservation) error
 	}
 
 	delay := max(time.Until(wake.deadline), 0)
-	schedule := a.loop.ScheduleControlTimer
-	if !wake.refed {
-		schedule = a.loop.ScheduleControlTimerUnrefed
-	}
-	id, err := schedule(delay, func() {
+	callback := func() {
 		wake.wait()
 		a.runTimerBackendWake(wake)
-	})
+	}
+	var (
+		id  goeventloop.TimerID
+		err error
+	)
+	if hooks := a.timerBackendHooks; hooks != nil && hooks.scheduleControlTimer != nil {
+		id, err = hooks.scheduleControlTimer(delay, wake.refed, callback)
+	} else if wake.refed {
+		id, err = a.loop.ScheduleControlTimer(delay, callback)
+	} else {
+		id, err = a.loop.ScheduleControlTimerUnrefed(delay, callback)
+	}
 	if err != nil {
 		wake.release()
 		var restored *timerBackendWake
 		a.timersMu.Lock()
+		wake.dead = true
 		if a.timerBackendWake == wake {
-			if a.exiting.Load() || reservation.predecessor == nil || reservation.predecessor.fired || reservation.predecessor.id == 0 {
+			if a.exiting.Load() || reservation.predecessor == nil || reservation.predecessor.fired || reservation.predecessor.dead {
 				a.timerBackendWake = nil
 			} else {
 				a.timerBackendWake = reservation.predecessor
@@ -209,12 +219,15 @@ func (a *Adapter) publishTimerBackend(reservation timerBackendReservation) error
 	a.timersMu.Lock()
 	exiting := a.exiting.Load()
 	published := !exiting && a.timerBackendWake == wake
+	var predecessorID goeventloop.TimerID
 	if published {
 		wake.id = id
-	}
-	var predecessorID goeventloop.TimerID
-	if published && reservation.predecessor != nil {
-		predecessorID = reservation.predecessor.id
+		if reservation.predecessor != nil {
+			reservation.predecessor.dead = true
+			predecessorID = reservation.predecessor.id
+		}
+	} else {
+		wake.dead = true
 	}
 	a.timersMu.Unlock()
 	wake.release()
@@ -251,6 +264,7 @@ func (a *Adapter) claimTimerBackendWake(wake *timerBackendWake) bool {
 	a.timersMu.Lock()
 	defer a.timersMu.Unlock()
 	wake.fired = true
+	wake.dead = true
 	if a.timerBackendWake != wake || a.exiting.Load() {
 		return false
 	}
@@ -327,13 +341,18 @@ func (a *Adapter) retireTimerBackendCarrier() {
 	a.timersMu.Lock()
 	wake := a.timerBackendWake
 	a.timerBackendWake = nil
+	var id goeventloop.TimerID
+	if wake != nil {
+		wake.dead = true
+		id = wake.id
+	}
 	a.timersMu.Unlock()
 	if wake == nil {
 		return
 	}
 	wake.release()
-	if wake.id != 0 {
-		_ = a.loop.CancelTimer(wake.id)
+	if id != 0 {
+		_ = a.loop.CancelTimer(id)
 	}
 }
 

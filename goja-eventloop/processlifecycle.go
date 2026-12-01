@@ -34,6 +34,9 @@ func (a *Adapter) callHostCallbackGated(name string, fn goja.Callable, this goja
 		return false
 	}
 	_, err := fn(this, args...)
+	if a.hostAbortInterruption(err) {
+		return false
+	}
 	err = wrapRuntimeExceptionError("invoke "+name, err)
 	return a.handleHostCallbackResult(name, err)
 }
@@ -222,14 +225,15 @@ func (a *Adapter) handleHostCallbackError(name string, err error, origin string)
 	if err == nil {
 		return false
 	}
+	if a.hostAbortInterruption(err) {
+		return false
+	}
 	err = wrapRuntimeExceptionError("invoke "+name, err)
 	if a.hostAborted() {
 		// Cancellation is a host control signal, not a script exception. Keep
 		// real callback failures observable without entering another handler or
 		// replacing the script's recorded exit status during host shutdown.
-		if !a.hostAbortInterruption(err) {
-			a.reportHostCallbackError(name, err)
-		}
+		a.reportHostCallbackError(name, err)
 		return false
 	}
 	if origin == "" {
@@ -442,11 +446,13 @@ func (a *Adapter) emitProcessOutcome(event string, args ...goja.Value) processEm
 		result, err = emit(a.processObj, callArgs...)
 	}); exception != nil {
 		err = wrapRuntimeException("emit process event", exception)
+	} else if a.hostAbortInterruption(err) {
+		return processEmitOutcome{emitted: true, terminal: true}
 	} else {
 		err = wrapRuntimeError("emit process event", err)
 	}
 	if a.hostAborted() {
-		if err != nil && !a.hostAbortInterruption(err) {
+		if err != nil {
 			a.reportHostCallbackError("process."+event, err)
 		}
 		return processEmitOutcome{emitted: true, terminal: true}

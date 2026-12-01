@@ -171,6 +171,17 @@ func TestTrackPromise_TerminalSweepRejectsPending(t *testing.T) {
 
 func TestTrackPromise_ExactlyOnceUnderRace(t *testing.T) {
 	a := newTrackTestAdapter(t)
+	// Suppress fatal exit on unhandledRejection when the rejecting racer wins.
+	installed := make(chan struct{})
+	if err := a.Submit(func(rt *goja.Runtime) {
+		if _, err := rt.RunString(`process.on("unhandledRejection", function() {});`); err != nil {
+			t.Error(err)
+		}
+		close(installed)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-installed
 	const count = 50
 	promises := make([]*goja.Promise, count)
 	var workers sync.WaitGroup
