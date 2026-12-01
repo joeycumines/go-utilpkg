@@ -10,6 +10,11 @@ import (
 	"github.com/joeycumines/goja"
 )
 
+// timerSelectionAttempts bounds the consecutive handled selection failures of
+// one timer pass. Node retries without limit, so a handler that never repairs
+// selection hangs the process; an embedding host must regain control instead.
+const timerSelectionAttempts = 128
+
 // timerBackendWake is one publication generation of Node's process-wide
 // native timer. JavaScript owns all timer lists and ordering; this value owns
 // only the one core control timer that wakes that JavaScript authority.
@@ -285,7 +290,7 @@ func (a *Adapter) runTimerBackendWake(wake *timerBackendWake) {
 
 	now := a.timerBackendNow()
 	var result goja.Value
-	for {
+	for attempt := 1; ; attempt++ {
 		var err error
 		result, err = a.timerProcessor(goja.Undefined(), a.runtime.ToValue(now))
 		if err == nil {
@@ -297,19 +302,24 @@ func (a *Adapter) runTimerBackendWake(wake *timerBackendWake) {
 		// A handled selection error resumes this timer pass with the same
 		// time, before checkpoints, immediates, or auto-exit can intervene.
 		// Terminal requests publish loop state independently of the owner;
-		// observe them here so a persistently throwing accessor cannot keep
-		// Shutdown or Close waiting for this retry loop forever.
+		// observe them here rather than finishing the remaining attempts.
 		state := a.loop.State()
 		if state == goeventloop.StateTerminating || state == goeventloop.StateTerminated {
 			return
+		}
+		if attempt == timerSelectionAttempts {
+			break
 		}
 	}
 	if a.exiting.Load() {
 		return
 	}
-	expiry := result.ToFloat()
 
-	if expiry == 0 || math.IsNaN(expiry) {
+	if result == nil {
+		// Selection never recovered. Yield to the loop's other work, and to
+		// context cancellation, with the timer lists still armed.
+		a.rescheduleTimerBackend(1)
+	} else if expiry := result.ToFloat(); expiry == 0 || math.IsNaN(expiry) {
 		a.retireTimerBackendCarrier()
 	} else {
 		a.timersMu.Lock()
@@ -322,19 +332,23 @@ func (a *Adapter) runTimerBackendWake(wake *timerBackendWake) {
 		if math.IsNaN(delayMs) || delayMs < 1 {
 			delayMs = 1
 		}
-		reservation := a.reserveTimerBackend(timerBackendDuration(delayMs))
-		if hooks := a.timerBackendHooks; hooks != nil && hooks.afterWakeReservation != nil {
-			hooks.afterWakeReservation()
-		}
-		if err := a.publishTimerBackend(reservation); err != nil && !timerBackendBenign(err) {
-			a.reportHostCallbackError("timer.backend", err)
-		}
+		a.rescheduleTimerBackend(delayMs)
 	}
 	if a.exiting.Load() {
 		return
 	}
 	if err := a.loop.ResumeMicrotaskCheckpoint(); err != nil && !timerBackendBenign(err) {
 		a.reportHostCallbackError("timer.checkpoint", err)
+	}
+}
+
+func (a *Adapter) rescheduleTimerBackend(msecs float64) {
+	reservation := a.reserveTimerBackend(timerBackendDuration(msecs))
+	if hooks := a.timerBackendHooks; hooks != nil && hooks.afterWakeReservation != nil {
+		hooks.afterWakeReservation()
+	}
+	if err := a.publishTimerBackend(reservation); err != nil && !timerBackendBenign(err) {
+		a.reportHostCallbackError("timer.backend", err)
 	}
 }
 

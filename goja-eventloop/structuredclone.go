@@ -1,7 +1,6 @@
 package gojaeventloop
 
 import (
-	"errors"
 	"strconv"
 	"strings"
 
@@ -78,9 +77,18 @@ func (a *Adapter) panicJSException(err error) {
 	if err == nil {
 		return
 	}
-	if jsErr, ok := errors.AsType[*goja.Exception](err); ok {
-		panic(jsErr.Value())
-	}
+	// The first completion decides how err is forwarded. An interruption stays
+	// uncatchable even when an exception caused it.
+	visitRuntimeErrors(err, func(err error) bool {
+		switch completion := err.(type) {
+		case *goja.InterruptedError, *goja.StackOverflowError:
+			panic(completion)
+		}
+		if exception := runtimeExceptionCompletion(err); exception != nil {
+			panic(exception.Value())
+		}
+		return false
+	})
 	panic(a.runtime.NewTypeError(err.Error()))
 }
 

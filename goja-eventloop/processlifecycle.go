@@ -51,20 +51,19 @@ func (a *Adapter) handleHostCallbackResult(name string, err error) bool {
 	return a.handleHostCallbackError(name, err, "uncaughtException")
 }
 
-func processExitCode(err error) (int, bool) {
-	if err == nil {
-		return 0, false
-	}
-	// A raw Goja exception may implement Unwrap by reading its runtime-owned
-	// thrown object. Detect it before errors.As can traverse that method while
-	// looking for the native process-exit sentinel.
-	if _, ok := errors.AsType[*goja.Exception](err); ok {
-		return 0, false
-	}
-	if signal, ok := errors.AsType[processExitSignal](err); ok {
-		return signal.code, true
-	}
-	return 0, false
+func processExitCode(err error) (code int, ok bool) {
+	visitRuntimeErrors(err, func(err error) bool {
+		// process.exit publishes this exact native payload. Do not search an
+		// arbitrary interrupt cause or a catchable GoError for control signals.
+		if interrupted, yes := err.(*goja.InterruptedError); yes {
+			err, _ = interrupted.Value().(error)
+		}
+		if signal, yes := err.(processExitSignal); yes {
+			code, ok = signal.code, true
+		}
+		return ok
+	})
+	return
 }
 
 func (a *Adapter) parseProcessExitCode(value goja.Value) (int, bool) {
@@ -251,8 +250,15 @@ func (a *Adapter) errorValue(err error) goja.Value {
 	if err == nil {
 		return goja.Undefined()
 	}
-	if exception, ok := errors.AsType[*goja.Exception](err); ok {
-		return exception.Value()
+	var value goja.Value
+	visitRuntimeErrors(err, func(err error) bool {
+		if exception := runtimeExceptionCompletion(err); exception != nil {
+			value = exception.Value()
+		}
+		return value != nil
+	})
+	if value != nil {
+		return value
 	}
 	return a.runtime.NewGoError(err)
 }

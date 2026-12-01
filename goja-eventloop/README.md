@@ -237,6 +237,8 @@ methods. The constructor, prototype, `resolve`, and `reject` retain their identi
 
 Native Goja promise jobs, including async/await continuations, are routed to the event loop's microtask queue. If the adapter cannot enqueue one of those jobs, or if Goja reports an uncatchable error while running it, the adapter attempts the diagnostic through `Loop.Log`. That path calls the configured `logiface.Logger.Log` directly, contains backend panic and `runtime.Goexit`, and emits nothing for a nil or disabled logger; it never falls back to a process-global logger. `Adapter.SetConsoleOutput` controls JavaScript console output only and does not suppress promise-job diagnostics.
 
+Runtime diagnostics retain native wrappers and joined siblings for `errors.Is` and `errors.As`. Their messages do not coerce JavaScript exception values or interruption payloads. Built-in scalar interruption causes retain their text; other payloads (including errors and Go containers) are described by type, without calling `Error`, `String`, or formatting methods. Native wrappers around runtime errors are also described by type rather than calling a potentially delegating `Error` method. Joined native failures remain observable beside host cancellation.
+
 Callback exception policy:
 
 | Callback source | If callback throws |

@@ -88,6 +88,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ErrLoopTerminated`. Runtime error wrapping preserves interruption identity
   without coercing JavaScript causes, so cancellation is not logged as a Promise
   job failure and unrelated failures remain observable.
+- Diagnostic wrapping retains joined error trees and native error identities.
+  Interruption payloads are described without invoking their methods, including
+  JavaScript values nested inside Go containers; classification never treats a
+  completion payload as another VM completion.
+- Native helpers forward VM interruptions and stack overflows as uncatchable
+  completions instead of converting them to catchable JavaScript errors.
+- Persistent timer selection failures yield to the event loop after a bounded
+  number of same-pass retries, so microtasks, immediates, submissions, and `Run`
+  context cancellation are no longer starved, and the timers stay armed.
 - The `delay(ms)` extension now uses architecture-independent bounded
   millisecond coercion and an owner-confined exactly-once bridge, so oversized
   durations cannot wrap and terminal cleanup cannot leave its native Promise
