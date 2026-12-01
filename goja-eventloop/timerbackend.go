@@ -284,21 +284,25 @@ func (a *Adapter) runTimerBackendWake(wake *timerBackendWake) {
 	}
 
 	now := a.timerBackendNow()
-	result, err := a.timerProcessor(goja.Undefined(), a.runtime.ToValue(now))
-	if err != nil {
-		if a.handleHostCallbackResult("timer.backend", err) {
-			if checkpointErr := a.loop.ResumeMicrotaskCheckpoint(); checkpointErr != nil &&
-				!timerBackendBenign(checkpointErr) {
-				a.reportHostCallbackError("timer.backend.checkpoint", checkpointErr)
-			}
-			if !a.exiting.Load() {
-				reservation := a.reserveTimerBackend(time.Millisecond)
-				if pubErr := a.publishTimerBackend(reservation); pubErr != nil && !timerBackendBenign(pubErr) {
-					a.reportHostCallbackError("timer.backend", pubErr)
-				}
-			}
+	var result goja.Value
+	for {
+		var err error
+		result, err = a.timerProcessor(goja.Undefined(), a.runtime.ToValue(now))
+		if err == nil {
+			break
 		}
-		return
+		if !a.handleHostCallbackResult("timer.backend", err) || a.exiting.Load() {
+			return
+		}
+		// A handled selection error resumes this timer pass with the same
+		// time, before checkpoints, immediates, or auto-exit can intervene.
+		// Terminal requests publish loop state independently of the owner;
+		// observe them here so a persistently throwing accessor cannot keep
+		// Shutdown or Close waiting for this retry loop forever.
+		state := a.loop.State()
+		if state == goeventloop.StateTerminating || state == goeventloop.StateTerminated {
+			return
+		}
 	}
 	if a.exiting.Load() {
 		return

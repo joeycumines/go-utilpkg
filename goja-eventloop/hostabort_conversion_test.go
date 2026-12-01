@@ -61,7 +61,7 @@ func awaitAbortConversion(t *testing.T, signal <-chan struct{}, message string) 
 func TestAdapterAbort_PromiseResultConversion(t *testing.T) {
 	for _, point := range []string{"produce_getter", "resolution_then_getter"} {
 		t.Run(point, func(t *testing.T) {
-			a, _ := newAbortConversionAdapter(t)
+			a, vm := newAbortConversionAdapter(t)
 			entered := make(chan struct{})
 			var enterOnce sync.Once
 			var forbidden atomic.Int32
@@ -111,12 +111,72 @@ func TestAdapterAbort_PromiseResultConversion(t *testing.T) {
 			if native.State() != goja.PromiseStateRejected {
 				t.Fatalf("aborted conversion left promise in state %v", native.State())
 			}
+			assertAbortConversionReason(t, vm, native)
 			if got := forbidden.Load(); got != 0 {
 				t.Fatalf("aborted conversion entered %d user diagnostic callbacks", got)
 			}
 			if code, set := a.ExitCode(); set {
 				t.Fatalf("host abort invented script exit status %d", code)
 			}
+		})
+	}
+}
+
+func assertAbortConversionReason(t *testing.T, vm *goja.Runtime, promise *goja.Promise) {
+	t.Helper()
+	if promise.State() != goja.PromiseStateRejected {
+		t.Fatalf("terminal promise state = %v, want rejected", promise.State())
+	}
+	reason, ok := promise.Result().(*goja.Object)
+	if !ok || reason == nil {
+		t.Fatalf("terminal rejection = %T, want a GoError", promise.Result())
+	}
+	if name := reason.Get("name"); name == nil || name.String() != "GoError" {
+		t.Fatalf("terminal rejection name = %v, want GoError", name)
+	}
+	if message := reason.Get("message"); message == nil || message.String() != goeventloop.ErrLoopTerminated.Error() {
+		t.Fatalf("terminal rejection message = %v, want %v", message, goeventloop.ErrLoopTerminated)
+	}
+	exception := vm.Try(func() { panic(reason) })
+	if !errors.Is(exception, goeventloop.ErrLoopTerminated) {
+		t.Fatal("terminal GoError does not preserve ErrLoopTerminated")
+	}
+}
+
+func TestAdapterAbort_NativeResultConversion(t *testing.T) {
+	for _, rejected := range []bool{false, true} {
+		name := "resolve"
+		if rejected {
+			name = "reject"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, vm := newAbortConversionAdapter(t)
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			defer releaseOnce.Do(func() { close(release) })
+			var promise *goja.Promise
+			if err := a.Submit(func(vm *goja.Runtime) {
+				value := a.TrackPromise(context.Background(), func(_ context.Context, settle gojaeventloop.TrackedSettlement) {
+					_ = settle.Settle(rejected, func(*goja.Runtime) any {
+						close(entered)
+						<-release
+						return 42
+					})
+				})
+				promise = value.Export().(*goja.Promise)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			awaitAbortConversion(t, entered, "native result conversion did not begin")
+			if err := a.Abort(nil); err != nil {
+				t.Fatal(err)
+			}
+			// Abort has returned before the producer returns to the settlement
+			// boundary. Its late value must not beat terminal disposal.
+			releaseOnce.Do(func() { close(release) })
+			awaitAbortConversion(t, a.Done(), "native result conversion stranded terminal cleanup")
+			assertAbortConversionReason(t, vm, promise)
 		})
 	}
 }

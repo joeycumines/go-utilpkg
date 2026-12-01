@@ -2,11 +2,86 @@ package gojaeventloop
 
 import (
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/joeycumines/goja"
 )
+
+func TestRuntimeErrorWrappingPreservesInterruption(t *testing.T) {
+	causeRuntime := goja.New()
+	var coercions atomic.Int32
+	if err := causeRuntime.Set("coerced", func() { coercions.Add(1) }); err != nil {
+		t.Fatal(err)
+	}
+	_, causeErr := causeRuntime.RunString(`throw {
+		[Symbol.toPrimitive]() { coerced(); return "unexpected coercion"; }
+	};`)
+	exception, ok := causeErr.(*goja.Exception)
+	if !ok || exception == nil {
+		t.Fatalf("exception fixture = %T", causeErr)
+	}
+	for _, cause := range []struct {
+		name  string
+		value any
+	}{
+		{name: "exception", value: exception},
+		{name: "wrapped_exception", value: wrapRuntimeException("wrapped cause", exception)},
+		{name: "javascript_value", value: exception.Value()},
+		{name: "native_reason", value: "ordinary interrupt"},
+	} {
+		t.Run(cause.name, func(t *testing.T) {
+			vm := goja.New()
+			vm.Interrupt(cause.value)
+			_, original := vm.RunString(`42`)
+			interrupted, ok := original.(*goja.InterruptedError)
+			if !ok || interrupted == nil {
+				t.Fatalf("interruption fixture = %T", original)
+			}
+			for _, wrap := range []func(string, error) error{wrapRuntimeError, wrapRuntimeExceptionError} {
+				wrapped := wrap("inner operation", original)
+				wrapped = wrapRuntimeError("outer operation", wrapped)
+				var extracted *goja.InterruptedError
+				if !errors.As(wrapped, &extracted) || extracted != interrupted {
+					t.Fatal("runtime wrapping discarded the VM interruption")
+				}
+				if extracted.Value() != cause.value {
+					t.Fatal("runtime wrapping replaced the interruption cause")
+				}
+				if !errors.Is(wrapped, original) {
+					t.Fatal("runtime wrapping discarded the original error identity")
+				}
+				// Diagnostic formatting may run away from the runtime owner.
+				formatted := make(chan string, 1)
+				go func() { formatted <- wrapped.Error() }()
+				message := <-formatted
+				if !strings.Contains(message, "outer operation") {
+					t.Fatalf("diagnostic lost operation: %q", message)
+				}
+				if cause.name == "native_reason" && !strings.Contains(message, "ordinary interrupt") {
+					t.Fatalf("diagnostic lost native interrupt reason: %q", message)
+				}
+				if got := coercions.Load(); got != 0 {
+					t.Fatalf("runtime error wrapping or formatting coerced JavaScript %d times", got)
+				}
+			}
+			// A script throwing a GoError that happens to contain an interrupt
+			// still produced a catchable exception, not a VM control signal.
+			vm.ClearInterrupt()
+			thrown := vm.NewGoError(wrapRuntimeError("native interruption", interrupted))
+			caught := vm.Try(func() { panic(thrown) })
+			wrapped := wrapRuntimeError("thrown interrupt", caught)
+			if runtimeInterruption(wrapped) != nil {
+				t.Fatal("thrown GoError was mistaken for a VM interruption")
+			}
+			var retained *goja.Exception
+			if !errors.As(wrapped, &retained) || retained != caught {
+				t.Fatal("runtime wrapping lost the catchable exception")
+			}
+		})
+	}
+}
 
 func TestRuntimeExceptionErrorDoesNotUnwrapOffOwner(t *testing.T) {
 	runtime := goja.New()

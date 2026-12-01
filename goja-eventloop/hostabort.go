@@ -2,11 +2,9 @@ package gojaeventloop
 
 import (
 	"context"
-	"errors"
 	"runtime"
 
 	goeventloop "github.com/joeycumines/go-eventloop"
-	"github.com/joeycumines/goja"
 )
 
 // adapterAbort is published once. cause is immutable; requestErr is protected
@@ -86,23 +84,11 @@ func (a *Adapter) hostAborted() bool {
 
 func (a *Adapter) hostAbortInterruption(err error) bool {
 	request := a.hostAbort.Load()
-	if request == nil || err == nil {
+	if request == nil {
 		return false
 	}
-	// Walk the chain directly instead of using errors.AsType: Exception.Unwrap
-	// inspects a runtime-owned thrown object (which may run JavaScript), and a
-	// deliberate Abort cause may itself be or wrap a *goja.Exception. Match our
-	// interruption by identity and stop at an Exception boundary.
-	for err != nil {
-		if interrupted, ok := err.(*goja.InterruptedError); ok {
-			return interrupted.Value() == request
-		}
-		if _, ok := err.(*goja.Exception); ok {
-			return false
-		}
-		err = errors.Unwrap(err)
-	}
-	return false
+	interrupted := runtimeInterruption(err)
+	return interrupted != nil && interrupted.Value() == request
 }
 
 // retireHostJavaScript linearizes terminal JS retirement with Abort. Holding

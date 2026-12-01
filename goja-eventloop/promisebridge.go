@@ -103,28 +103,42 @@ func (a *Adapter) runPromiseSettlement(
 			return
 		}
 		reason := recover()
-		if reason == nil {
-			reason = errPromiseResultExit
-		}
-		if err := invokePromiseReaction(reject, reason); err != nil {
-			a.handlePromiseSettlementError(promise, reject, "reject adapter promise result", err)
-		}
-	}()
-	value := invokePromiseResult(runtime, result)
-	var err error
-	if rejected {
-		err = invokePromiseReaction(reject, value)
-	} else {
-		err = invokePromiseReaction(resolve, value)
-	}
-	returned = true
-	if err != nil {
-		if err == errPromiseResultExit && promise != nil && promise.State() == goja.PromiseStatePending {
-			if rerr := invokePromiseReaction(reject, errPromiseResultExit); rerr != nil {
-				a.reportPromiseJobError(wrapRuntimeError("reject adapter promise result", rerr))
+		if a.hostAborted() {
+			// Abort owns the pending result now. Do not publish its VM
+			// interruption (or a late native failure) as a Promise value;
+			// tracked promises are disposed by the terminal owner. Genuine
+			// failures remain observable through the existing error boundary.
+			if err, ok := reason.(error); ok {
+				a.reportPromiseJobError(wrapRuntimeError("produce adapter promise result", err))
+			} else if reason != nil {
+				panic(reason)
 			}
 			return
 		}
+		if reason == nil {
+			// Goexit still unwinds the callback after this deferred disposal;
+			// the event loop contains and reports that goroutine exit.
+			reason = errPromiseResultExit
+		}
+		if err := reject(reason); err != nil {
+			a.handlePromiseSettlementError(promise, reject, "reject adapter promise result", err)
+		}
+	}()
+	value := result(runtime)
+	if a.hostAborted() {
+		// A native producer can finish after Abort returns. Its continuation
+		// must observe cancellation before entering either resolving function.
+		returned = true
+		return
+	}
+	var err error
+	if rejected {
+		err = reject(value)
+	} else {
+		err = resolve(value)
+	}
+	returned = true
+	if err != nil {
 		a.handlePromiseSettlementError(promise, reject, "settle adapter promise", err)
 	}
 }
@@ -135,6 +149,10 @@ func (a *Adapter) handlePromiseSettlementError(
 	context string,
 	err error,
 ) {
+	if a.hostAborted() {
+		a.reportPromiseJobError(wrapRuntimeError(context, err))
+		return
+	}
 	// A settlement value that cannot cross into this runtime (for example a
 	// goja.Value owned by another runtime) must reject the still-pending
 	// promise with the resulting TypeError rather than merely report a job
@@ -145,54 +163,10 @@ func (a *Adapter) handlePromiseSettlementError(
 	// hook exceptions are not silently dropped.
 	if exception, ok := err.(*goja.Exception); ok && exception != nil &&
 		exception.Value() != nil && promise != nil && promise.State() == goja.PromiseStatePending {
-		if rerr := invokePromiseReaction(reject, exception.Value()); rerr != nil {
+		if rerr := reject(exception.Value()); rerr != nil {
 			a.reportPromiseJobError(wrapRuntimeError("reject adapter promise result", rerr))
 		}
 		return
 	}
 	a.reportPromiseJobError(wrapRuntimeError(context, err))
-}
-
-func invokePromiseReaction(fn func(any) error, value any) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			if r == errPromiseResultExit {
-				err = errPromiseResultExit
-				return
-			}
-			panic(r)
-		}
-	}()
-	return invokePromiseReactionInner(fn, value)
-}
-
-func invokePromiseReactionInner(fn func(any) error, value any) (err error) {
-	returned := false
-	defer func() {
-		if panicValue := recover(); panicValue != nil {
-			panic(panicValue)
-		}
-		if !returned {
-			panic(errPromiseResultExit)
-		}
-	}()
-	err = fn(value)
-	returned = true
-	return err
-}
-
-func invokePromiseResult(runtime *goja.Runtime, result func(*goja.Runtime) any) (value any) {
-	returned := false
-	defer func() {
-		panicValue := recover()
-		if panicValue != nil {
-			panic(panicValue)
-		}
-		if !returned {
-			panic(errPromiseResultExit)
-		}
-	}()
-	value = result(runtime)
-	returned = true
-	return value
 }

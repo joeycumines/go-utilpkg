@@ -11,6 +11,9 @@ import (
 // V8 starts reaction indices at one and rejects at index (1<<21)-1.
 const nodePromiseCombinatorElementLimit = (1 << 21) - 2
 
+// bindNativePromiseExtensions prepares all six Node-profile static methods.
+// The installation journal publishes them together on the native constructor;
+// their behavior must not depend on Goja's own versions of these methods.
 func (a *Adapter) bindNativePromiseExtensions(promise *goja.Object) error {
 	return a.bindNativePromiseExtensionsLimit(promise, nodePromiseCombinatorElementLimit)
 }
@@ -363,44 +366,40 @@ func (a *Adapter) bindNativePromiseExtensionsLimit(promise *goja.Object, element
 			objectDefineProperty(Promise, "race", { configurable: true, writable: true, value: wrappedRace });
 			objectDefineProperty(Promise, "allSettled", { configurable: true, writable: true, value: wrappedAllSettled });
 			objectDefineProperty(Promise, "any", { configurable: true, writable: true, value: wrappedAny });
-			if (typeof Promise.withResolvers !== "function") {
-				const withResolvers = ({ withResolvers() {
-					return newPromiseCapability(this, "withResolvers");
-				} }).withResolvers;
-				objectDefineProperty(Promise, "withResolvers", {
-					configurable: true,
-					writable: true,
-					value: withResolvers,
-				});
-			}
-			if (typeof Promise.try !== "function") {
-				const promiseTry = ({ try(fn) {
-					const C = this;
-					const args = [];
-					for (let i = 1; i < arguments.length; i++) {
-						defineDataProperty(args, i - 1, arguments[i]);
-					}
-					const capability = newPromiseCapability(C, "try");
-					if (typeof fn !== "function") {
-						reflectApply(capability.reject, undefined, argumentList(notFunctionTypeError(fn)));
-						return capability.promise;
-					}
-					let result;
-					try {
-						result = reflectApply(fn, undefined, args);
-					} catch (err) {
-						reflectApply(capability.reject, undefined, argumentList(err));
-						return capability.promise;
-					}
-					reflectApply(capability.resolve, undefined, argumentList(result));
+			const withResolvers = ({ withResolvers() {
+				return newPromiseCapability(this, "withResolvers");
+			} }).withResolvers;
+			objectDefineProperty(Promise, "withResolvers", {
+				configurable: true,
+				writable: true,
+				value: withResolvers,
+			});
+			const promiseTry = ({ try(fn) {
+				const C = this;
+				const args = [];
+				for (let i = 1; i < arguments.length; i++) {
+					defineDataProperty(args, i - 1, arguments[i]);
+				}
+				const capability = newPromiseCapability(C, "try");
+				if (typeof fn !== "function") {
+					reflectApply(capability.reject, undefined, argumentList(notFunctionTypeError(fn)));
 					return capability.promise;
-				} }).try;
-				objectDefineProperty(Promise, "try", {
-					configurable: true,
-					writable: true,
-					value: promiseTry,
-				});
-			}
+				}
+				let result;
+				try {
+					result = reflectApply(fn, undefined, args);
+				} catch (err) {
+					reflectApply(capability.reject, undefined, argumentList(err));
+					return capability.promise;
+				}
+				reflectApply(capability.resolve, undefined, argumentList(result));
+				return capability.promise;
+			} }).try;
+			objectDefineProperty(Promise, "try", {
+				configurable: true,
+				writable: true,
+				value: promiseTry,
+			});
 		})
 	`)
 	if err != nil {

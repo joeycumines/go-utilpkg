@@ -216,8 +216,9 @@ The adapter keeps Goja's native global `Promise` constructor and prototype as
 the JavaScript intrinsics and routes native promise jobs, including async/await
 continuations, into the event loop's microtask queue with
 `SetPromiseJobEnqueuer`. `Bind` replaces the constructor's `all`, `race`,
-`allSettled`, and `any` methods with wrappers for the declared Node semantics.
-`Promise.withResolvers` and `Promise.try` are installed only when absent.
+`allSettled`, `any`, `withResolvers`, and `try` methods with wrappers for the
+declared Node semantics, independent of the linked Goja version or preinstalled
+methods. The constructor, prototype, `resolve`, and `reject` retain their identities.
 
 | API | Signature | Description |
 |-----|-----------|-------------|

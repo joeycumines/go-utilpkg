@@ -395,24 +395,13 @@ func (a *Adapter) bindRetained(journal *installationJournal) error {
 	}
 
 	preparedPromise := a.runtime.NewObject()
-	promiseProperties := []string{"all", "race", "allSettled", "any"}
-	for _, name := range []string{"withResolvers", "try"} {
-		value := journal.promise.Get(name)
-		if _, ok := goja.AssertFunction(value); ok {
-			if err := preparedPromise.DefineDataProperty(name, value, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE); err != nil {
-				return wrapRuntimeError("prepare native Promise."+name, err)
-			}
-			continue
-		}
-		promiseProperties = append(promiseProperties, name)
-	}
 	if err := a.bindNativePromiseExtensions(preparedPromise); err != nil {
 		return err
 	}
 	if err := verifyCallableProperties(preparedPromise, promisePropertyNames); err != nil {
 		return fmt.Errorf("failed to prepare native Promise extensions: %w", err)
 	}
-	if err := journal.prepareDataProperties(journal.promise, preparedPromise, promiseProperties); err != nil {
+	if err := journal.prepareDataProperties(journal.promise, preparedPromise, promisePropertyNames); err != nil {
 		return fmt.Errorf("failed to prepare native Promise extensions: %w", err)
 	}
 	return nil

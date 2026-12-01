@@ -507,7 +507,11 @@ func TestPromiseBridgeInterruptedWithExceptionCauseReportsError(t *testing.T) {
 	}
 	runLoggedBridgeLoopUntilBarrier(t, loop, adapter)
 	select {
-	case <-records:
+	case record := <-records:
+		var interrupted *goja.InterruptedError
+		if !errors.As(record.err, &interrupted) || interrupted.Value() != cause {
+			t.Fatal("diagnostic replaced the ordinary VM interruption with its exception cause")
+		}
 	default:
 		t.Fatal("InterruptedError with *goja.Exception cause was swallowed instead of reported")
 	}

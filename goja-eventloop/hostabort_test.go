@@ -19,6 +19,11 @@ func newHostAbortTestAdapter(t *testing.T) (*Adapter, <-chan error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return startHostAbortTestAdapter(t, loop)
+}
+
+func startHostAbortTestAdapter(t *testing.T, loop *goeventloop.Loop) (*Adapter, <-chan error) {
+	t.Helper()
 	a, err := New(loop, goja.New())
 	if err != nil {
 		t.Fatal(err)
@@ -477,22 +482,7 @@ func TestAdapterAbort_ExceptionCauseDoesNotLogHostCallbackFailure(t *testing.T) 
 	newLoggedAbortAdapter := func(t *testing.T) (*Adapter, <-chan adapterDiagnosticLogRecord) {
 		t.Helper()
 		loop, records := newAdapterDiagnosticLoggedLoop(t)
-		a, err := New(loop, goja.New())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := a.Bind(); err != nil {
-			t.Fatal(err)
-		}
-		runDone := make(chan error, 1)
-		go func() { runDone <- loop.Run(context.Background()) }()
-		t.Cleanup(func() {
-			if err := a.Abort(causeException); err != nil && !errors.Is(err, goeventloop.ErrLoopTerminated) {
-				t.Errorf("cleanup Abort: %v", err)
-			}
-			awaitHostAbort(t, a.Done(), "terminal cleanup")
-			<-runDone
-		})
+		a, _ := startHostAbortTestAdapter(t, loop)
 		return a, records
 	}
 
@@ -567,4 +557,134 @@ func TestAdapterAbort_ExceptionCauseDoesNotLogHostCallbackFailure(t *testing.T) 
 		default:
 		}
 	})
+
+	for _, point := range []string{"promise_job", "resolution_then_getter", "produce_getter"} {
+		t.Run(point, func(t *testing.T) {
+			a, records := newLoggedAbortAdapter(t)
+			ready := make(chan struct{})
+			if err := a.Submit(func(vm *goja.Runtime) {
+				_ = vm.Set("ready", func() { close(ready) })
+				if point == "promise_job" {
+					if _, err := vm.RunString(`Promise.resolve().then(function () { ready(); while (true) {} });`); err != nil {
+						t.Error(err)
+					}
+					return
+				}
+				value, err := vm.RunString(`({ get then() { ready(); while (true) {} } })`)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				a.TrackPromise(context.Background(), func(_ context.Context, settle TrackedSettlement) {
+					_ = settle.Settle(false, func(*goja.Runtime) any {
+						if point == "produce_getter" {
+							return value.(*goja.Object).Get("then")
+						}
+						return value
+					})
+				})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			awaitHostAbort(t, ready, "promise path entry")
+			if err := a.Abort(causeException); err != nil {
+				t.Fatal(err)
+			}
+			awaitHostAbort(t, a.Done(), "abort completion")
+			select {
+			case rec := <-records:
+				t.Fatalf("spurious promise error log on Abort with *goja.Exception cause: %#v", rec)
+			default:
+			}
+		})
+	}
+}
+
+func TestAdapterAbort_PromiseResultPanicRemainsObservable(t *testing.T) {
+	for _, kind := range []string{"native_error", "javascript_value"} {
+		t.Run(kind, func(t *testing.T) {
+			loop, records := newAdapterDiagnosticLoggedLoop(t)
+			a, _ := startHostAbortTestAdapter(t, loop)
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			defer releaseOnce.Do(func() { close(release) })
+			var promise *goja.Promise
+			var thrown goja.Value
+			if err := a.Submit(func(vm *goja.Runtime) {
+				thrown = vm.NewObject()
+				value := a.TrackPromise(context.Background(), func(_ context.Context, settle TrackedSettlement) {
+					_ = settle.Settle(false, func(*goja.Runtime) any {
+						close(entered)
+						<-release
+						if kind == "javascript_value" {
+							panic(thrown)
+						}
+						panic(context.Canceled)
+					})
+				})
+				promise = value.Export().(*goja.Promise)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			awaitHostAbort(t, entered, "native result conversion")
+			if err := a.Abort(context.Canceled); err != nil {
+				t.Fatal(err)
+			}
+			releaseOnce.Do(func() { close(release) })
+			awaitHostAbort(t, a.Done(), "result panic after abort")
+			if promise.State() != goja.PromiseStateRejected {
+				t.Fatalf("terminal promise state = %v, want rejected", promise.State())
+			}
+			terminal := a.runtime.Try(func() { panic(promise.Result()) })
+			if !errors.Is(terminal, goeventloop.ErrLoopTerminated) {
+				t.Fatal("late panic replaced terminal rejection")
+			}
+			record := receiveAdapterDiagnosticLog(t, records)
+			if kind == "javascript_value" {
+				var exception *goja.Exception
+				if !errors.As(record.err, &exception) || exception.Value() != thrown {
+					t.Fatal("late JavaScript exception was not preserved in diagnostics")
+				}
+			} else if !errors.Is(record.err, context.Canceled) {
+				t.Fatal("a real callback failure matching the abort cause was suppressed")
+			}
+			select {
+			case extra := <-records:
+				t.Fatalf("duplicate callback failure diagnostic: %#v", extra)
+			default:
+			}
+		})
+	}
+}
+
+func TestAdapterAbort_UntrackedPromiseStaysUntracked(t *testing.T) {
+	a, _ := newHostAbortTestAdapter(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	var promise *goja.Promise
+	if err := a.Submit(func(vm *goja.Runtime) {
+		value, settler := a.NewPromise()
+		promise = value.Export().(*goja.Promise)
+		if err := settler.Resolve(func(*goja.Runtime) any {
+			close(entered)
+			<-release
+			return 42
+		}); err != nil {
+			t.Error(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	awaitHostAbort(t, entered, "untracked result conversion")
+	if err := a.Abort(nil); err != nil {
+		t.Fatal(err)
+	}
+	releaseOnce.Do(func() { close(release) })
+	awaitHostAbort(t, a.Done(), "untracked result conversion abort")
+	if promise.State() != goja.PromiseStatePending {
+		t.Fatalf("untracked promise state = %v, want pending after discarded settlement", promise.State())
+	}
 }

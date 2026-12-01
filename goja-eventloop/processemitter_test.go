@@ -222,71 +222,30 @@ func TestProcessEventEmitterCoreCapturedAtConstruction(t *testing.T) {
 	}
 }
 
-func TestProcessEventEmitterPrimordialIsolationAndRemoveListener(t *testing.T) {
-	loop, err := goeventloop.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = loop.Close() })
-	rt := goja.New()
-	adapter, err := New(loop, rt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rt.RunString(`
-		Function.prototype.bind = function() { throw new Error("poisoned bind"); };
-		Function.prototype.call = function() { throw new Error("poisoned call"); };
-		Array.prototype.push = function() { throw new Error("poisoned push"); };
-		Array.prototype.pop = function() { throw new Error("poisoned pop"); };
-		Array.prototype.shift = function() { throw new Error("poisoned shift"); };
-		Array.prototype[Symbol.iterator] = function() { throw new Error("poisoned iterator"); };
-	`); err != nil {
-		t.Fatalf("poison primordials: %v", err)
-	}
-	bindProcessTestSurface(t, adapter)
-
-	v, err := rt.RunString(`
+func TestProcessEventEmitterRemoveListenerMatchedIdentitySkipsGetter(t *testing.T) {
+	adapter := newBoundAdapterForNode26Test(t)
+	value, err := adapter.runtime.RunString(`
 		(() => {
-			let removedSeen = null;
-			process.on("removeListener", function(type, fn) {
-				if (type === "multi") removedSeen = fn;
+			function first() {}
+			function matched() {}
+			process.on("matched", first);
+			process.on("matched", matched);
+			let getterCalls = 0;
+			// Install after registration: Node's newListener path may read this
+			// property, but an exact match in a listener array must not read it.
+			Object.defineProperty(matched, "listener", {
+				get() { getterCalls++; throw new Error("unexpected listener getter"); },
 			});
-			let onceFired = 0;
-			function onceTarget() { onceFired++; }
-			onceTarget.call = null; // own .call property must not break 0-arg emit
-			process.once("zero", onceTarget);
-			process.emit("zero");
-
-			function a() {}
-			function b() {}
-			function c() {}
-			process.on("multi", a);
-			process.once("multi", b);
-			process.on("multi", c);
-			// Remove once-wrapped b from a 3-listener array: removeListener must receive b (unwrapped).
-			const wrapper = process._events.multi[1];
-			process.off("multi", wrapper);
-			const unwrappedMatch = removedSeen === b;
-
-			// No-op off during emit must not spuriously clone the listener array.
-			let clonedOnNoop = false;
-			function emittingListener() {
-				const before = process._events.noop;
-				process.off("noop", function unregistered() {});
-				clonedOnNoop = process._events.noop !== before;
-			}
-			process.on("noop", emittingListener);
-			process.on("noop", a);
-			process.emit("noop");
-
-			return [onceFired, unwrappedMatch, clonedOnNoop].join(",");
+			const removed = process.off("matched", matched);
+			return [removed === process, getterCalls, process.listenerCount("matched"),
+				process._events.matched === first].join(",");
 		})()
 	`)
 	if err != nil {
 		t.Fatalf("RunString: %v", err)
 	}
-	if got := v.String(); got != "1,true,false" {
-		t.Fatalf("primordial/removeListener = %q, want %q", got, "1,true,false")
+	if got := value.String(); got != "true,0,1,true" {
+		t.Fatalf("matched listener removal = %q, want %q", got, "true,0,1,true")
 	}
 }
 

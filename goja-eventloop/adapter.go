@@ -605,12 +605,9 @@ func (a *Adapter) hiddenState(store *goja.Object, key *goja.Object) goja.Value {
 }
 
 func (a *Adapter) reportPromiseJobError(err error) {
-	// Classify before wrapRuntimeExceptionError, which replaces a *goja.Exception
-	// (and anything it unwraps to, including the abort cause) with a wrapper.
 	if a.hostAbortInterruption(err) {
 		return
 	}
-	err = wrapRuntimeExceptionError("report promise job", err)
 	if _, ok := processExitCode(err); ok {
 		return
 	}

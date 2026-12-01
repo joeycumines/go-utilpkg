@@ -386,47 +386,64 @@ func TestTimerBackendNaNExpiryDoesNotSpin(t *testing.T) {
 }
 
 func TestTimerBackendPersistentThrowDoesNotDeadlockShutdown(t *testing.T) {
-	loop, err := goeventloop.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt := goja.New()
-	adapter, err := New(loop, rt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := adapter.Bind(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rt.RunString(`process.on("uncaughtException", function() {});`); err != nil {
-		t.Fatal(err)
-	}
-	threwOnce := make(chan struct{}, 1)
-	adapter.timerProcessor = func(goja.Value, ...goja.Value) (goja.Value, error) {
-		select {
-		case threwOnce <- struct{}{}:
-		default:
-		}
-		return nil, errors.New("persistent timerProcessor boom")
-	}
+	for _, operation := range []string{"Shutdown", "Close"} {
+		t.Run(operation, func(t *testing.T) {
+			ctx, loop, runtime, adapter := newAutoExitAdapter(t)
+			threwOnce := make(chan struct{}, 1)
+			if err := runtime.Set("errorHandled", func() {
+				select {
+				case threwOnce <- struct{}{}:
+				default:
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := runtime.RunString(`
+				process.on("uncaughtException", errorHandled);
+				const handle = setTimeout(function() {}, 1);
+				Object.defineProperty(handle, "_idleStart", {
+					get() { throw new Error("persistent timer selection failure"); }
+				});
+			`); err != nil {
+				t.Fatal(err)
+			}
+			runDone := make(chan error, 1)
+			stopped := make(chan struct{})
+			go func() {
+				runDone <- loop.Run(ctx)
+				close(stopped)
+			}()
+			t.Cleanup(func() {
+				// Rescue a synchronous-retry regression before the helper's
+				// final Close joins the owner.
+				_ = adapter.Abort(nil)
+				awaitTimerBackendTestSignal(t, stopped, "timer owner cleanup")
+			})
 
-	ctx := t.Context()
-	runDone := make(chan error, 1)
-	go func() { runDone <- loop.Run(ctx) }()
-
-	if err := adapter.Submit(func(*goja.Runtime) {
-		_ = adapter.scheduleTimerBackend(1)
-	}); err != nil {
-		t.Fatal(err)
+			awaitTimerBackendTestSignal(t, threwOnce, "persistent timer selection throw")
+			terminationCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			terminationDone := make(chan error, 1)
+			go func() {
+				if operation == "Close" {
+					terminationDone <- loop.Close()
+				} else {
+					terminationDone <- loop.Shutdown(terminationCtx)
+				}
+			}()
+			select {
+			case err := <-terminationDone:
+				if err != nil {
+					t.Fatalf("%s under persistent timer throws: %v", operation, err)
+				}
+			case <-terminationCtx.Done():
+				t.Fatalf("%s deadlocked under persistent timer throws", operation)
+			}
+			if err := <-runDone; err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+		})
 	}
-
-	awaitTimerBackendTestSignal(t, threwOnce, "persistent timerProcessor throw")
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer shutdownCancel()
-	if err := loop.Shutdown(shutdownCtx); err != nil {
-		t.Fatalf("Shutdown deadlocked under persistent timerProcessor throws: %v", err)
-	}
-	<-runDone
 }
 
 func TestTimerBackendPublishFailureSkipsDeadPredecessor(t *testing.T) {

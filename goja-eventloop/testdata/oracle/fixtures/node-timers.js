@@ -17,6 +17,33 @@ async function nodeTimers() {
     }
   }
 
+  // This probe requires an otherwise idle process. Run it before cases that
+  // deliberately manipulate native timer reference accounting.
+  const handledSelectionUnref = await new Promise(function (resolve) {
+    const events = [];
+    const handle = setTimeout(function () { events.push("timer"); }, 1);
+    const start = handle._idleStart;
+    Object.defineProperty(handle, "_idleStart", {
+      configurable: true,
+      get: function () { throw new Error("timer selection"); },
+    });
+    function uncaught() {
+      process.off("uncaughtException", uncaught);
+      events.push("uncaught");
+      Object.defineProperty(handle, "_idleStart", {
+        value: start, writable: true, configurable: true,
+      });
+      handle.unref();
+    }
+    function beforeExit() {
+      process.off("beforeExit", beforeExit);
+      clearTimeout(handle);
+      resolve(events.slice());
+    }
+    process.on("uncaughtException", uncaught);
+    process.on("beforeExit", beforeExit);
+  });
+
   const immediateSubclassNativeLiveness = await new Promise(function (resolve) {
     const events = [];
     let leaked;
@@ -851,6 +878,59 @@ async function nodeTimers() {
     }, 80);
   });
 
+  const handledSelectionCheckpoint = await new Promise(function (resolve) {
+    const events = [];
+    const handle = setTimeout(function () { events.push("timer"); }, 1);
+    const start = handle._idleStart;
+    Object.defineProperty(handle, "_idleStart", {
+      configurable: true,
+      get: function () { throw new Error("timer selection"); },
+    });
+    function uncaught() {
+      process.off("uncaughtException", uncaught);
+      events.push("uncaught");
+      Object.defineProperty(handle, "_idleStart", {
+        value: start, writable: true, configurable: true,
+      });
+      process.nextTick(function () { events.push("tick"); });
+      queueMicrotask(function () { events.push("microtask"); });
+      setImmediate(function () {
+        events.push("immediate");
+        clearTimeout(handle);
+        resolve(events.slice());
+      });
+    }
+    process.on("uncaughtException", uncaught);
+  });
+
+  const handledSelectionExpiry = await new Promise(function (resolve) {
+    const events = [];
+    const handle = setTimeout(function () { events.push("callback"); }, 1);
+    const list = handle._idlePrev;
+    let reads = 0;
+    let expiry = list.expiry;
+    Object.defineProperty(list, "expiry", {
+      configurable: true,
+      get: function () {
+        events.push("get" + (++reads));
+        if (reads === 1) throw new Error("expiry");
+        return expiry;
+      },
+      set: function (value) { expiry = value; },
+    });
+    function uncaught() {
+      process.off("uncaughtException", uncaught);
+      events.push("uncaught");
+      process.nextTick(function () { events.push("tick"); });
+      Promise.resolve().then(function () { events.push("promise"); });
+      setImmediate(function () {
+        clearTimeout(handle);
+        resolve(events.slice());
+      });
+    }
+    process.on("uncaughtException", uncaught);
+  });
+
   const postListCheckpoint = await new Promise(function (resolve) {
     const events = [];
     let sentinel;
@@ -1134,6 +1214,9 @@ async function nodeTimers() {
     callbackOwnCall: callbackOwnCall,
     handledThrowListGeneration: handledThrowListGeneration,
     handledThrowFixedNow: handledThrowFixedNow,
+    handledSelectionCheckpoint: handledSelectionCheckpoint,
+    handledSelectionUnref: handledSelectionUnref,
+    handledSelectionExpiry: handledSelectionExpiry,
     postListCheckpoint: postListCheckpoint,
     nextPeerDiffCheckpoint: nextPeerDiffCheckpoint,
     boundaryCarrier: boundaryCarrier,

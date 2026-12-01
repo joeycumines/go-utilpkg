@@ -589,7 +589,7 @@ func TestNodeFutureTimerWakeResumesHandledTickThrowCheckpoint(t *testing.T) {
 	}
 }
 
-func TestNodeTimerAlgorithmThrowCheckpointsBeforeRetry(t *testing.T) {
+func TestNodeTimerAlgorithmThrowRetriesBeforeCheckpoint(t *testing.T) {
 	got := runAutoExitProcessScript(t, `
 		globalThis.events = [];
 		process.on("uncaughtException", function() {
@@ -611,7 +611,7 @@ func TestNodeTimerAlgorithmThrowCheckpointsBeforeRetry(t *testing.T) {
 			set: function(value) { expiry = value; },
 		});
 	`)
-	if want := "get1,u,n,p,get2,callback"; got != want {
+	if want := "get1,u,get2,callback,n,p"; got != want {
 		t.Fatalf("timer algorithm retry checkpoint = %q, want %q", got, want)
 	}
 }

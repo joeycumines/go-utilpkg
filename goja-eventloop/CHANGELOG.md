@@ -15,8 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `setImmediate`, `clearImmediate`, `queueMicrotask`, `delay(ms)`, `process.nextTick`
 - Goja native Promise integration with event-loop-routed native promise jobs,
   Node-profile wrappers for `Promise.all()`, `Promise.race()`,
-  `Promise.allSettled()`, and `Promise.any()`, and conditional host additions
-  for `Promise.withResolvers()` and `Promise.try()`
+  `Promise.allSettled()`, `Promise.any()`, `Promise.withResolvers()`, and
+  `Promise.try()`
 - Owner-safe `Adapter.Submit()` and `Adapter.NewPromise()` bridges for
   asynchronous Go integrations
 - `Adapter.Done()` exposes the exact underlying loop terminal-cleanup signal
@@ -44,6 +44,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `Bind` now consistently installs all six Node-profile Promise static methods,
+  including `try` and `withResolvers`, even when Goja or a host already provides
+  them. The native constructor, prototype, `resolve`, and `reject` are preserved.
 - `New` returns errors for nil loop, nil runtime, and invalid JS options before
   claiming the runtime or event loop; construction validation failures are
   never panics
@@ -75,6 +78,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Handled timer-selection errors resume the current timer pass before pending
+  ticks, microtasks, or immediates, including when the handler unrefs the timer.
+  Persistent selection errors still yield to native shutdown and close requests.
+- EventEmitter listener removal and direct prototype operations preserve the
+  declared Node behavior, including short-circuit property reads and the exact
+  listener passed to `removeListener` notifications.
+- Host abort retains pending tracked results for terminal rejection with
+  `ErrLoopTerminated`. Runtime error wrapping preserves interruption identity
+  without coercing JavaScript causes, so cancellation is not logged as a Promise
+  job failure and unrelated failures remain observable.
 - The `delay(ms)` extension now uses architecture-independent bounded
   millisecond coercion and an owner-confined exactly-once bridge, so oversized
   durations cannot wrap and terminal cleanup cannot leave its native Promise

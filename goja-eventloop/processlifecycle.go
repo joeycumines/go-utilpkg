@@ -34,10 +34,6 @@ func (a *Adapter) callHostCallbackGated(name string, fn goja.Callable, this goja
 		return false
 	}
 	_, err := fn(this, args...)
-	if a.hostAbortInterruption(err) {
-		return false
-	}
-	err = wrapRuntimeExceptionError("invoke "+name, err)
 	return a.handleHostCallbackResult(name, err)
 }
 
