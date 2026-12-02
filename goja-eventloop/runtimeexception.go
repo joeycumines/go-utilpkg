@@ -66,7 +66,7 @@ func visitRuntimeErrors(err error, visit func(error) bool) bool {
 		return true
 	}
 	switch err.(type) {
-	case *goja.Exception, *goja.InterruptedError, *runtimeExceptionError:
+	case *goja.Exception, *goja.InterruptedError, *goja.StackOverflowError, *runtimeExceptionError:
 		return false
 	}
 	switch wrapped := err.(type) {
@@ -111,6 +111,8 @@ func runtimeErrorDescription(err error) (string, bool) {
 		return "JavaScript exception", true
 	case *goja.InterruptedError:
 		return "JavaScript interrupted: " + interruptionCauseDescription(e.Value()), true
+	case *goja.StackOverflowError:
+		return "JavaScript stack overflow", true
 	}
 	if runtimeExceptionCompletion(err) != nil {
 		return fmt.Sprintf("%T: JavaScript exception", err), true

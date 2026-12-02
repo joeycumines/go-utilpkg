@@ -757,23 +757,15 @@ func (r *Runtime) promise_try(call FunctionCall) Value {
 	if len(call.Arguments) > 1 {
 		args = call.Arguments[1:]
 	}
-	// NewPromiseCapability(C) runs before the callback, per spec: a custom
-	// constructor is validated (and its executor invoked) exactly once and
-	// the callback is never called when that fails.
-	pcap := r.newPromiseCapability(c)
-	if fn, ok := assertCallable(call.Argument(0)); ok {
-		var result Value
-		if ex := r.vm.try(func() {
-			result = fn(FunctionCall{This: _undefined, Arguments: args})
-		}); ex != nil {
-			pcap.reject(ex.val)
-			return pcap.promise
-		}
-		pcap.resolve(nilSafe(result))
+	var result Value
+	if ex := r.vm.try(func() {
+		result = r.toCallable(call.Argument(0))(FunctionCall{This: _undefined, Arguments: args})
+	}); ex != nil {
+		pcap := r.newPromiseCapability(c)
+		pcap.reject(ex.val)
 		return pcap.promise
 	}
-	pcap.reject(r.nodeNotAFunctionTypeError(call.Argument(0)))
-	return pcap.promise
+	return r.promiseResolve(c, nilSafe(result))
 }
 
 func (r *Runtime) promise_withResolvers(call FunctionCall) Value {

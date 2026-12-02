@@ -25,6 +25,33 @@ type processEmitOutcome struct {
 	terminal         bool
 }
 
+// runHostOperation is the outer completion boundary for native loop callbacks
+// that enter JavaScript. Unlike Goja callables, direct value operations can
+// panic with an uncatchable VM completion, which Runtime.Try does not catch.
+// Return those completions for the adapter's error policy; ordinary native
+// panics and runtime.Goexit retain the event loop's callback contract.
+func (a *Adapter) runHostOperation(fn func() error) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			completion, ok := recovered.(error)
+			if !ok || !visitRuntimeErrors(completion, func(err error) bool {
+				switch err.(type) {
+				case *goja.InterruptedError, *goja.StackOverflowError:
+					return true
+				}
+				return false
+			}) {
+				panic(recovered)
+			}
+			err = completion
+		}
+	}()
+	if exception := a.runtime.Try(func() { err = fn() }); exception != nil {
+		err = exception
+	}
+	return
+}
+
 func (a *Adapter) callHostCallback(name string, fn goja.Callable, this goja.Value, args ...goja.Value) bool {
 	return a.callHostCallbackGated(name, fn, this, false, args...)
 }
@@ -38,16 +65,6 @@ func (a *Adapter) callHostCallbackGated(name string, fn goja.Callable, this goja
 }
 
 func (a *Adapter) handleHostCallbackResult(name string, err error) bool {
-	if err == nil {
-		return false
-	}
-	if a.hostAbortInterruption(err) {
-		return false
-	}
-	if _, ok := processExitCode(err); ok {
-		a.runtime.ClearInterrupt()
-		return false
-	}
 	return a.handleHostCallbackError(name, err, "uncaughtException")
 }
 
@@ -223,6 +240,10 @@ func (a *Adapter) handleHostCallbackError(name string, err error, origin string)
 	if a.hostAbortInterruption(err) {
 		return false
 	}
+	if _, ok := processExitCode(err); ok {
+		a.runtime.ClearInterrupt()
+		return false
+	}
 	err = wrapRuntimeExceptionError("invoke "+name, err)
 	if a.hostAborted() {
 		// Cancellation is a host control signal, not a script exception. Keep
@@ -239,6 +260,11 @@ func (a *Adapter) handleHostCallbackError(name string, err error, origin string)
 	case uncaughtHandled:
 		return true
 	case uncaughtTerminal:
+		if a.hostAborted() {
+			// Abort may interrupt diagnostic dispatch after the original failure.
+			// Suppress the cancellation, but keep that failure observable.
+			a.reportHostCallbackError(name, err)
+		}
 		return false
 	}
 	a.reportHostCallbackError(name, err)
@@ -436,23 +462,22 @@ func (a *Adapter) emitProcessOutcome(event string, args ...goja.Value) processEm
 
 	var (
 		result      goja.Value
-		err         error
 		notCallable bool
 	)
-	if exception := a.runtime.Try(func() {
+	err := a.runHostOperation(func() error {
 		emit, callable := goja.AssertFunction(a.processObj.Get("emit"))
 		if !callable {
 			notCallable = true
-			return
+			return nil
 		}
+		var err error
 		result, err = emit(a.processObj, callArgs...)
-	}); exception != nil {
-		err = wrapRuntimeException("emit process event", exception)
-	} else if a.hostAbortInterruption(err) {
+		return err
+	})
+	if a.hostAbortInterruption(err) {
 		return processEmitOutcome{emitted: true, terminal: true}
-	} else {
-		err = wrapRuntimeError("emit process event", err)
 	}
+	err = wrapRuntimeError("emit process event", err)
 	if a.hostAborted() {
 		if err != nil {
 			a.reportHostCallbackError("process."+event, err)

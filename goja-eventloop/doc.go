@@ -153,8 +153,9 @@
 // predicates; they return true only while the exact runtime/loop pair remains
 // claimed by that adapter.
 // JavaScript exceptions raised by direct Goja operations inside a submitted
-// callback enter the adapter's uncaught-exception path; native Go panics retain
-// the event loop callback-panic contract.
+// callback enter the adapter's uncaught-exception path. Host abort and
+// process.exit completions follow the same control path as JavaScript callbacks;
+// native Go panics and runtime.Goexit retain the event loop contract.
 // [Adapter.NewPromise] is owner-only. Its returned [PromiseSettler] may be used
 // from another goroutine; result callbacks and native settlement execute under
 // the logical owner.

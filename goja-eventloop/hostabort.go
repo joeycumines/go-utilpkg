@@ -97,7 +97,7 @@ func onlyHostAbortInterruption(err error, request *adapterAbort) bool {
 	switch e := err.(type) {
 	case *goja.InterruptedError:
 		return e.Value() == request
-	case *goja.Exception, *runtimeExceptionError:
+	case *goja.Exception, *goja.StackOverflowError, *runtimeExceptionError:
 		return false
 	case interface{ Unwrap() []error }:
 		found := false

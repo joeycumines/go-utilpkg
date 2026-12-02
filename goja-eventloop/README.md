@@ -406,8 +406,12 @@ before starting the loop only while they have exclusive runtime ownership.
 After callbacks may execute, callers must route external Goja work through
 `adapter.Submit()` and must never access the runtime or Goja values
 concurrently. A JavaScript exception raised by a direct Goja operation inside a
-submitted callback follows the adapter's Node-style `uncaughtException` path;
-a native Go panic retains the event loop's callback-panic contract. An
+submitted callback follows the adapter's Node-style `uncaughtException` path.
+Host abort and `process.exit()` completions follow the same control path as
+JavaScript callbacks, including when a direct property getter raises them.
+If abort interrupts exception reporting, the original callback failure remains
+observable through the loop logger. Native Go panics and `runtime.Goexit`
+retain the event loop's callback contract. An
 `Adapter` is non-copyable: retain and use only the pointer returned by `New`. A
 Promise settler result may return Go data or a Goja value from the runtime
 supplied to the result callback; a value from another Goja runtime rejects the

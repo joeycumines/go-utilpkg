@@ -697,17 +697,18 @@ func TestNodeTimerCheckpointFollowsNextPeerDiff(t *testing.T) {
 		globalThis.events = [];
 		let second;
 		setImmediate(function() {
-			setTimeout(function() {
+			const first = setTimeout(function() {
 				process.nextTick(function() {
 					second.refresh();
 					setImmediate(function() { events.push("i"); });
 				});
 			}, 1);
 			second = setTimeout(function() { events.push("second"); }, 1);
-			setTimeout(function() { events.push("keep"); }, 100);
+			// Keep the peer due in this pass even if registration crosses a clock tick.
+			second._idleStart = first._idleStart;
 		});
 	`)
-	if want := "second,i,keep"; got != want {
+	if want := "second,i"; got != want {
 		t.Fatalf("timer peer diff checkpoint = %q, want %q", got, want)
 	}
 }

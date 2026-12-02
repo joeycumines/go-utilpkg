@@ -949,19 +949,22 @@ async function nodeTimers() {
 
   const nextPeerDiffCheckpoint = await new Promise(function (resolve) {
     const events = [];
+    function record(event) {
+      events.push(event);
+      if (events.length === 2) resolve(events);
+    }
     let second;
     setImmediate(function () {
-      setTimeout(function () {
+      const first = setTimeout(function () {
         process.nextTick(function () {
           second.refresh();
-          setImmediate(function () { events.push("i"); });
+          setImmediate(function () { record("i"); });
         });
       }, 1);
-      second = setTimeout(function () { events.push("second"); }, 1);
-      setTimeout(function () {
-        events.push("keep");
-        resolve(events);
-      }, 20);
+      second = setTimeout(function () { record("second"); }, 1);
+      // Both peers must be due in the same timer pass. Registration can cross
+      // a clock tick, which would legitimately defer the second before ticks.
+      second._idleStart = first._idleStart;
     });
   });
 

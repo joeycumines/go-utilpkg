@@ -526,19 +526,7 @@ func (a *Adapter) queueEventTargetErrorValue(value goja.Value) {
 }
 
 func (a *Adapter) handleHostCallbackValue(name string, value goja.Value, origin string) {
-	if origin == "" {
-		origin = "uncaughtException"
-	}
-	if value == nil {
-		value = goja.Undefined()
-	}
-	switch a.dispatchUncaught(value, origin) {
-	case uncaughtHandled:
+	if a.handleHostCallbackError(name, wrapRuntimeValue(a.runtime, "invoke "+name, value), origin) {
 		a.yieldMicrotasks()
-		return
-	case uncaughtTerminal:
-		return
 	}
-	a.reportHostCallbackError(name, wrapRuntimeValue(a.runtime, "invoke "+name, value))
-	a.requestFatalExit()
 }
