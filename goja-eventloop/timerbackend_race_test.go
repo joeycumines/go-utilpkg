@@ -447,24 +447,34 @@ func TestTimerBackendPersistentThrowDoesNotDeadlockShutdown(t *testing.T) {
 }
 
 func TestTimerBackendPublishFailureSkipsDeadPredecessor(t *testing.T) {
-	_, loop, _, adapter := newAutoExitAdapter(t)
-	if err := loop.Close(); err != nil {
-		t.Fatal(err)
+	_, _, _, adapter := newAutoExitAdapter(t)
+	// Fail publication on an open loop, so only the dead flag can reject the
+	// predecessor (a closed loop would also set exiting).
+	scheduleErr := errors.New("schedule failed")
+	adapter.timerBackendHooks = &timerBackendTestHooks{
+		scheduleControlTimer: func(time.Duration, bool, func()) (goeventloop.TimerID, error) {
+			return 0, scheduleErr
+		},
 	}
 	deadPred := newTimerBackendWake(time.Now().Add(time.Hour), true)
-	deadPred.id = 0 // never published / canceled
+	deadPred.dead = true
 	wake := newTimerBackendWake(time.Now().Add(time.Minute), true)
 	adapter.timersMu.Lock()
 	adapter.timerBackendWake = wake
 	adapter.timersMu.Unlock()
 
-	_ = adapter.publishTimerBackend(timerBackendReservation{wake: wake, predecessor: deadPred})
+	if err := adapter.publishTimerBackend(timerBackendReservation{wake: wake, predecessor: deadPred}); !errors.Is(err, scheduleErr) {
+		t.Fatalf("publishTimerBackend error = %v, want %v", err, scheduleErr)
+	}
+	if adapter.exiting.Load() {
+		t.Fatal("adapter is exiting; the dead guard was not exercised")
+	}
 
 	adapter.timersMu.Lock()
 	got := adapter.timerBackendWake
 	adapter.timersMu.Unlock()
 	if got != nil {
-		t.Fatalf("publishTimerBackend restored dead predecessor with id==0: %+v", got)
+		t.Fatalf("publishTimerBackend restored dead predecessor: %+v", got)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -34,10 +35,8 @@ func newFormattingHostBoundaryAdapter(t *testing.T) (*Adapter, <-chan hostBounda
 				_ = fmt.Sprint(value)
 			}
 			record := hostBoundaryLogRecord{
-				adapterDiagnosticLogRecord: adapterDiagnosticLogRecord{
-					message: event.message,
-					err:     event.err,
-				},
+				message:    event.message,
+				err:        event.err,
 				panicValue: event.fields["panic"],
 			}
 			record.component, _ = event.fields["component"].(string)
@@ -346,5 +345,194 @@ func TestAdapterSubmit_ProcessExitDirectGetter(t *testing.T) {
 	case record := <-records:
 		t.Errorf("process.exit became a callback failure: %q / %q", record.component, record.message)
 	default:
+	}
+}
+
+// An uncatchable completion escaping a PromiseSettler result callback is not a
+// JavaScript value: it must reach the host-callback completion policy and leave
+// the promise pending rather than rejecting it with a catchable GoError.
+func TestPromiseBridgeUncatchableResultLeavesPromisePending(t *testing.T) {
+	for _, test := range []struct {
+		name, script string
+		check        func(*testing.T, *Adapter, <-chan hostBoundaryLogRecord)
+	}{
+		{
+			name:   "process_exit",
+			script: `Object.defineProperty(globalThis, "result", { get() { process.exit(23); } });`,
+			check: func(t *testing.T, a *Adapter, records <-chan hostBoundaryLogRecord) {
+				if code, set := a.ExitCode(); !set || code != 23 {
+					t.Errorf("ExitCode = (%d, %t), want (23, true)", code, set)
+				}
+				select {
+				case record := <-records:
+					t.Errorf("process.exit logged a diagnostic: %q / %q / %v", record.component, record.callback, record.err)
+				default:
+				}
+			},
+		},
+		{
+			name:   "stack_overflow",
+			script: `Object.defineProperty(globalThis, "result", { get() { return (function f() { return f(); })(); } });`,
+			check: func(t *testing.T, a *Adapter, records <-chan hostBoundaryLogRecord) {
+				select {
+				case record := <-records:
+					if _, ok := errors.AsType[*goja.StackOverflowError](record.err); !ok {
+						t.Errorf("diagnostic error = %T (%v), want *goja.StackOverflowError", record.err, record.err)
+					}
+				default:
+					t.Error("stack overflow was not reported")
+				}
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, records := newFormattingHostBoundaryAdapter(t)
+			var promise *goja.Promise
+			initialized := make(chan error, 1)
+			if err := a.Submit(func(vm *goja.Runtime) {
+				vm.SetMaxCallStackSize(64)
+				if _, err := vm.RunString(test.script); err != nil {
+					initialized <- err
+					return
+				}
+				value, settler := a.NewPromise()
+				promise = value.Export().(*goja.Promise)
+				initialized <- settler.Resolve(func(rt *goja.Runtime) any { return rt.Get("result") })
+			}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-initialized:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("promise bridge fixture was not initialized")
+			}
+			awaitHostAbort(t, a.Done(), "uncatchable promise result")
+			if state := promise.State(); state != goja.PromiseStatePending {
+				t.Errorf("promise state = %v, want pending", state)
+			}
+			test.check(t, a, records)
+		})
+	}
+}
+
+// A native panic after the bridged promise settled cannot reject it; it must
+// stay observable through the event loop's callback panic boundary.
+func TestPromiseBridgePostSettlementNativePanicPropagates(t *testing.T) {
+	a, records := newFormattingHostBoundaryAdapter(t)
+	var promise *goja.Promise
+	if err := a.Submit(func(vm *goja.Runtime) {
+		value, settler := a.NewPromise()
+		promise = value.Export().(*goja.Promise)
+		promise.ObserveSettlement(func() { panic("post-settlement observer boom") })
+		if err := settler.Resolve(func(*goja.Runtime) any { return 42 }); err != nil {
+			t.Error(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case record := <-records:
+		if record.panicValue != "post-settlement observer boom" {
+			t.Fatalf("diagnostic = %q / %q / %#v, want the observer panic", record.component, record.message, record.panicValue)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("post-settlement native panic was swallowed")
+	}
+	if err := a.loop.Shutdown(context.Background()); err != nil && !errors.Is(err, goeventloop.ErrLoopTerminated) {
+		t.Fatal(err)
+	}
+	awaitHostAbort(t, a.Done(), "shutdown after post-settlement panic")
+	if promise.State() != goja.PromiseStateFulfilled || promise.Result().ToInteger() != 42 {
+		t.Fatalf("promise = (%v, %v), want (fulfilled, 42)", promise.State(), promise.Result())
+	}
+}
+
+// process.exit remains a script control signal when Abort arrives after it
+// unwound JavaScript but before emitProcessOutcome classifies the completion.
+func TestEmitProcessOutcomeProcessExitRacesWithAbort(t *testing.T) {
+	a, records := newFormattingHostBoundaryAdapter(t)
+	cause := new(hostBoundaryAbortCause)
+	done := make(chan processEmitOutcome, 1)
+	if err := a.Submit(func(vm *goja.Runtime) {
+		processObj := vm.Get("process").ToObject(vm)
+		if err := processObj.Set("emit", func(call goja.FunctionCall) goja.Value {
+			if call.Argument(0).String() != "custom" {
+				return vm.ToValue(false)
+			}
+			_, exitErr := vm.RunString(`process.exit(23)`)
+			_ = a.Abort(cause)
+			panic(exitErr)
+		}); err != nil {
+			t.Error(err)
+			return
+		}
+		done <- a.emitProcessOutcome("custom")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var outcome processEmitOutcome
+	select {
+	case outcome = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("emitProcessOutcome did not return")
+	}
+	awaitHostAbort(t, a.Done(), "process.exit racing with Abort")
+	if !outcome.emitted || !outcome.terminal {
+		t.Errorf("outcome = %+v, want emitted and terminal", outcome)
+	}
+	if code, set := a.ExitCode(); !set || code != 23 {
+		t.Errorf("ExitCode = (%d, %t), want (23, true)", code, set)
+	}
+	if calls := cause.calls.Load(); calls != 0 {
+		t.Errorf("diagnostics called abort cause Error %d times", calls)
+	}
+	select {
+	case record := <-records:
+		t.Errorf("process.exit racing with Abort logged a diagnostic: %q / %q / %v", record.component, record.callback, record.err)
+	default:
+	}
+}
+
+// A process.exit completion belongs to the adapter that published it. Another
+// adapter receiving it (joined beside a native failure) must not treat it as
+// its own exit, which would silently swallow the failure.
+func TestForeignProcessExitIsNotThisAdapterExit(t *testing.T) {
+	foreign, _ := newHostAbortTestAdapter(t)
+	exitErr := make(chan error, 1)
+	if err := foreign.Submit(func(vm *goja.Runtime) {
+		_, err := vm.RunString(`process.exit(5)`)
+		exitErr <- err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var forwarded error
+	select {
+	case forwarded = <-exitErr:
+	case <-time.After(5 * time.Second):
+		t.Fatal("foreign process.exit did not complete")
+	}
+	if _, ok := processExitCode(forwarded); !ok {
+		t.Fatalf("fixture error = %v, want a process.exit completion", forwarded)
+	}
+
+	a, records := newFormattingHostBoundaryAdapter(t)
+	if err := a.Submit(func(*goja.Runtime) {
+		panic(errors.Join(forwarded, errors.New("native failure")))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case record := <-records:
+		if !strings.Contains(fmt.Sprint(record.err), "native failure") {
+			t.Errorf("diagnostic = %v, want the joined native failure", record.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("foreign process.exit swallowed the joined native failure")
+	}
+	if code, set := a.ExitCode(); set && code == 5 {
+		t.Errorf("adapter adopted the foreign exit code %d", code)
 	}
 }

@@ -688,3 +688,34 @@ func TestAdapterAbort_UntrackedPromiseStaysUntracked(t *testing.T) {
 		t.Fatalf("untracked promise state = %v, want pending after discarded settlement", promise.State())
 	}
 }
+
+// Formatting the abort must not coerce a JavaScript exception cause: its
+// Error method would run user toString, possibly off-owner or after abort.
+func TestAdapterAbortErrorDoesNotCoerceJavaScript(t *testing.T) {
+	rt := goja.New()
+	var calls int
+	obj := rt.NewObject()
+	if err := obj.Set("toString", func(goja.FunctionCall) goja.Value {
+		calls++
+		return rt.ToValue("coerced")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	exception := rt.Try(func() { panic(obj) })
+	if exception == nil {
+		t.Fatal("Try returned nil, want an exception")
+	}
+	abort := &adapterAbort{cause: exception}
+	if got := abort.Error(); got != "JavaScript exception" {
+		t.Errorf("adapterAbort.Error() = %q, want %q", got, "JavaScript exception")
+	}
+	if calls != 0 {
+		t.Errorf("adapterAbort.Error() invoked JavaScript toString %d times", calls)
+	}
+	if !errors.Is(abort, exception) {
+		t.Error("adapterAbort no longer unwraps to its cause")
+	}
+	if got := (&adapterAbort{cause: errors.New("boom")}).Error(); got != "boom" {
+		t.Errorf("adapterAbort.Error() with a Go cause = %q, want %q", got, "boom")
+	}
+}

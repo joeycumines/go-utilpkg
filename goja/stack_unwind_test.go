@@ -166,6 +166,16 @@ func TestClearStackAndLeaveResetStaleStackPointer(t *testing.T) {
 	}
 }
 
+func TestClearStackClampsOversizedStackPointer(t *testing.T) {
+	r := New()
+	r.vm.stack.expand(2)
+	r.vm.sp = len(r.vm.stack) + 2
+	r.vm.clearStack()
+	if r.vm.sp != len(r.vm.stack) || len(r.vm.stack) != 3 {
+		t.Fatalf("after clearStack: sp=%d stackLen=%d, want sp=3 stackLen=3", r.vm.sp, len(r.vm.stack))
+	}
+}
+
 func TestPromiseTryNativeNilReturn(t *testing.T) {
 	r := New()
 	if err := r.Set("nativeNil", func(FunctionCall) Value { return nil }); err != nil {

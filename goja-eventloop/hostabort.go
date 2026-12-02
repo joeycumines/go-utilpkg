@@ -16,7 +16,14 @@ type adapterAbort struct {
 	requestErr error
 }
 
-func (a *adapterAbort) Error() string { return a.cause.Error() }
+// Error describes a VM-completion cause by type: its Error method would
+// coerce the JavaScript payload, possibly off-owner. Unwrap keeps identity.
+func (a *adapterAbort) Error() string {
+	if message, ok := runtimeErrorDescription(a.cause); ok {
+		return message
+	}
+	return a.cause.Error()
+}
 func (a *adapterAbort) Unwrap() error { return a.cause }
 
 // Abort permanently stops JavaScript execution and requests graceful loop

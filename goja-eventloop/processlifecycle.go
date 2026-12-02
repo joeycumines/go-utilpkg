@@ -34,13 +34,7 @@ func (a *Adapter) runHostOperation(fn func() error) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			completion, ok := recovered.(error)
-			if !ok || !visitRuntimeErrors(completion, func(err error) bool {
-				switch err.(type) {
-				case *goja.InterruptedError, *goja.StackOverflowError:
-					return true
-				}
-				return false
-			}) {
+			if !ok || !runtimeUncatchableCompletion(completion) {
 				panic(recovered)
 			}
 			err = completion
@@ -69,18 +63,28 @@ func (a *Adapter) handleHostCallbackResult(name string, err error) bool {
 }
 
 func processExitCode(err error) (code int, ok bool) {
+	signal, ok := processExitSignalOf(err)
+	return signal.code, ok
+}
+
+func processExitSignalOf(err error) (signal processExitSignal, ok bool) {
 	visitRuntimeErrors(err, func(err error) bool {
 		// process.exit publishes this exact native payload. Do not search an
 		// arbitrary interrupt cause or a catchable GoError for control signals.
 		if interrupted, yes := err.(*goja.InterruptedError); yes {
 			err, _ = interrupted.Value().(error)
 		}
-		if signal, yes := err.(processExitSignal); yes {
-			code, ok = signal.code, true
-		}
+		signal, ok = err.(processExitSignal)
 		return ok
 	})
 	return
+}
+
+// ownProcessExit reports whether err carries this adapter's process.exit
+// request, rather than one forwarded from another adapter's runtime.
+func (a *Adapter) ownProcessExit(err error) bool {
+	signal, ok := processExitSignalOf(err)
+	return ok && signal.adapter == a
 }
 
 func (a *Adapter) parseProcessExitCode(value goja.Value) (int, bool) {
@@ -240,7 +244,7 @@ func (a *Adapter) handleHostCallbackError(name string, err error, origin string)
 	if a.hostAbortInterruption(err) {
 		return false
 	}
-	if _, ok := processExitCode(err); ok {
+	if a.ownProcessExit(err) {
 		a.runtime.ClearInterrupt()
 		return false
 	}
@@ -477,6 +481,12 @@ func (a *Adapter) emitProcessOutcome(event string, args ...goja.Value) processEm
 	if a.hostAbortInterruption(err) {
 		return processEmitOutcome{emitted: true, terminal: true}
 	}
+	// process.exit stays a script control signal even if Abort arrived after
+	// it unwound JavaScript.
+	if a.ownProcessExit(err) {
+		a.runtime.ClearInterrupt()
+		return processEmitOutcome{emitted: true, terminal: true}
+	}
 	err = wrapRuntimeError("emit process event", err)
 	if a.hostAborted() {
 		if err != nil {
@@ -491,10 +501,6 @@ func (a *Adapter) emitProcessOutcome(event string, args ...goja.Value) processEm
 	}
 	if err == nil {
 		return processEmitOutcome{emitted: result != nil && result.ToBoolean()}
-	}
-	if _, ok := processExitCode(err); ok {
-		a.runtime.ClearInterrupt()
-		return processEmitOutcome{emitted: true, terminal: true}
 	}
 	if event == "exit" || event == "uncaughtException" || event == "uncaughtExceptionMonitor" {
 		a.abortProcessEmitter(event, err)

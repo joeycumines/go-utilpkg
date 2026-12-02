@@ -1,12 +1,9 @@
 package gojaeventloop
 
 import (
-	"context"
 	"errors"
+	"sync"
 	"testing"
-	"time"
-
-	"github.com/joeycumines/goja"
 )
 
 func TestTimerBackendHandledErrorRecovery(t *testing.T) {
@@ -102,88 +99,9 @@ func TestTimerBackendHandledErrorPreservesPassTime(t *testing.T) {
 	}
 }
 
-// Synchronous selection retries starve every other phase. A handler that never
-// repairs selection within the pass must not deny the loop its other work, and
-// yielding must not lose the timer.
-func TestTimerBackendPersistentThrowYields(t *testing.T) {
-	const script = `
-		globalThis.events = [];
-		const handle = setTimeout(function() { events.push("timer"); }, 1);
-		const start = handle._idleStart;
-		Object.defineProperty(handle, "_idleStart", {
-			configurable: true,
-			get() { throw new Error("persistent timer selection failure"); }
-		});
-		function fix() {
-			Object.defineProperty(handle, "_idleStart", {
-				value: start, writable: true, configurable: true
-			});
-		}
-	`
-	for _, test := range []struct{ name, handler string }{
-		{"microtask", `queueMicrotask(fix);`},
-		{"immediate", `setImmediate(fix);`},
-		{"unrefed_microtask", `handle.unref(); queueMicrotask(function() { fix(); handle.ref(); });`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			ctx, loop, runtime, adapter := newAutoExitAdapter(t)
-			// Rescue a synchronous-retry regression: Abort alone can stop it.
-			defer time.AfterFunc(3*time.Second, func() { _ = adapter.Abort(nil) }).Stop()
-			if _, err := runtime.RunString(script + `process.on("uncaughtException", function() {` + test.handler + `});`); err != nil {
-				t.Fatal(err)
-			}
-			if err := loop.Run(ctx); err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-			value, err := runtime.RunString(`events.join(",")`)
-			if err != nil {
-				t.Fatalf("read events: %v", err)
-			}
-			if got, want := value.String(), "timer"; got != want {
-				t.Fatalf("events = %q, want %q", got, want)
-			}
-		})
-	}
-
-	t.Run("context_and_submit", func(t *testing.T) {
-		_, loop, runtime, adapter := newAutoExitAdapter(t)
-		if _, err := runtime.RunString(script + `process.on("uncaughtException", function() {});`); err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		runDone := make(chan error, 1)
-		stopped := make(chan struct{})
-		go func() {
-			runDone <- loop.Run(ctx)
-			close(stopped)
-		}()
-		t.Cleanup(func() {
-			_ = adapter.Abort(nil)
-			awaitTimerBackendTestSignal(t, stopped, "timer owner cleanup")
-		})
-		submitted := make(chan struct{})
-		if err := adapter.Submit(func(*goja.Runtime) { close(submitted) }); err != nil {
-			t.Fatal(err)
-		}
-		awaitTimerBackendTestSignal(t, submitted, "initial submission")
-		// The first selection failure is at most the 1ms timer away; a second
-		// submission observes the loop while it is failing persistently.
-		time.Sleep(20 * time.Millisecond)
-		starved := make(chan struct{})
-		if err := adapter.Submit(func(*goja.Runtime) { close(starved) }); err != nil {
-			t.Fatal(err)
-		}
-		awaitTimerBackendTestSignal(t, starved, "submission during persistent timer throws")
-		cancel()
-		awaitTimerBackendTestSignal(t, stopped, "context cancellation during persistent timer throws")
-		if err := <-runDone; !errors.Is(err, context.Canceled) {
-			t.Fatalf("Run = %v, want context.Canceled", err)
-		}
-	})
-}
-
-// Every handler that repairs selection within the retry limit stays in the pass.
+// Node v26.5.0 retries processTimers within the same pass without an arbitrary
+// retry cap. A handler that repairs selection after hundreds of failures still
+// runs the timer before microtasks queued during the pass.
 func TestTimerBackendRepeatedHandledErrorsStayInPass(t *testing.T) {
 	got := runAutoExitProcessScript(t, `
 		globalThis.events = [];
@@ -196,7 +114,7 @@ func TestTimerBackendRepeatedHandledErrorsStayInPass(t *testing.T) {
 		let failures = 0;
 		process.on("uncaughtException", function() {
 			if (++failures === 1) queueMicrotask(function() { events.push("microtask"); });
-			if (failures < 100) return;
+			if (failures < 500) return;
 			Object.defineProperty(handle, "_idleStart", {
 				value: start, writable: true, configurable: true
 			});
@@ -205,4 +123,47 @@ func TestTimerBackendRepeatedHandledErrorsStayInPass(t *testing.T) {
 	if want := "timer,microtask"; got != want {
 		t.Fatalf("repeated handled timer recovery = %q, want %q", got, want)
 	}
+}
+
+// Host cancellation via Abort must stop a persistently throwing timer selection
+// pass promptly, matching how Abort stops other unbounded JS loops.
+func TestTimerBackendPersistentThrowStoppedByAbort(t *testing.T) {
+	ctx, loop, runtime, adapter := newAutoExitAdapter(t)
+	var throwOnce sync.Once
+	threw := make(chan struct{})
+	if err := runtime.Set("onThrow", func() {
+		throwOnce.Do(func() { close(threw) })
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.RunString(`
+		process.on("uncaughtException", onThrow);
+		const handle = setTimeout(function() {}, 1);
+		Object.defineProperty(handle, "_idleStart", {
+			get() { throw new Error("persistent timer selection failure"); }
+		});
+	`); err != nil {
+		t.Fatal(err)
+	}
+	runDone := make(chan error, 1)
+	stopped := make(chan struct{})
+	go func() {
+		runDone <- loop.Run(ctx)
+		close(stopped)
+	}()
+	t.Cleanup(func() {
+		_ = adapter.Abort(nil)
+		awaitTimerBackendTestSignal(t, stopped, "timer owner cleanup")
+	})
+
+	awaitTimerBackendTestSignal(t, threw, "persistent timer selection throw")
+	abortCause := errors.New("stop runaway timer selection")
+	if err := adapter.Abort(abortCause); err != nil {
+		t.Fatalf("Abort: %v", err)
+	}
+	awaitTimerBackendTestSignal(t, stopped, "Run exit after Abort")
+	if err := <-runDone; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	awaitTimerBackendTestSignal(t, adapter.Done(), "adapter Done after Abort")
 }

@@ -98,6 +98,7 @@ func (a *Adapter) runPromiseSettlement(
 	reject func(any) error,
 ) {
 	returned := false
+	settling := false
 	defer func() {
 		if returned {
 			return
@@ -115,6 +116,21 @@ func (a *Adapter) runPromiseSettlement(
 			}
 			return
 		}
+		if settling && promise != nil && promise.State() != goja.PromiseStatePending {
+			// A native failure after settlement (for example in a settlement
+			// observer) cannot reject the promise; keep it observable through
+			// the event loop's callback panic boundary. Goexit keeps unwinding.
+			if reason != nil {
+				panic(reason)
+			}
+			return
+		}
+		if err, ok := reason.(error); ok && runtimeUncatchableCompletion(err) {
+			// An uncatchable VM completion is not a JavaScript value. Leave the
+			// promise pending and let the Submit boundary apply the adapter's
+			// completion policy (process.exit, interruption, stack overflow).
+			panic(reason)
+		}
 		if reason == nil {
 			// Goexit still unwinds the callback after this deferred disposal;
 			// the event loop contains and reports that goroutine exit.
@@ -131,6 +147,7 @@ func (a *Adapter) runPromiseSettlement(
 		returned = true
 		return
 	}
+	settling = true
 	var err error
 	if rejected {
 		err = reject(value)

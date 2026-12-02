@@ -77,15 +77,22 @@ func (a *Adapter) panicJSException(err error) {
 	if err == nil {
 		return
 	}
-	// The first completion decides how err is forwarded. An interruption stays
-	// uncatchable even when an exception caused it.
+	// An uncatchable completion anywhere in the tree wins over a catchable
+	// sibling, and stays uncatchable even when an exception caused it.
 	visitRuntimeErrors(err, func(err error) bool {
 		switch completion := err.(type) {
 		case *goja.InterruptedError, *goja.StackOverflowError:
 			panic(completion)
 		}
+		return false
+	})
+	visitRuntimeErrors(err, func(err error) bool {
 		if exception := runtimeExceptionCompletion(err); exception != nil {
-			panic(exception.Value())
+			value := exception.Value()
+			if value == nil {
+				value = goja.Undefined()
+			}
+			panic(value)
 		}
 		return false
 	})

@@ -352,6 +352,14 @@ func discoverBenchmarkRoots(t *testing.T, repositoryRoot string) []benchmarkRoot
 			if walkErr != nil {
 				return walkErr
 			}
+			// The go tool ignores files and directories whose names begin
+			// with "." or "_"; discovery must see the same package files.
+			if path != moduleRoot && (strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_")) {
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			if entry.IsDir() {
 				switch entry.Name() {
 				case ".git", "docs", "examples", "node_modules", "testdata", "vendor":
@@ -424,4 +432,31 @@ func compareBenchmarkRoot(left, right benchmarkRoot) int {
 		return result
 	}
 	return strings.Compare(left.Benchmark, right.Benchmark)
+}
+
+// Discovery must see the same files the go tool builds: names starting with
+// "." or "_" (for example macOS AppleDouble "._x_test.go" files) are ignored.
+func TestDiscoverBenchmarkRootsIgnoresGoToolIgnoredNames(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("eventloop/real_test.go", "package eventloop\n\nimport \"testing\"\n\nfunc BenchmarkReal(b *testing.B) {}\n")
+	write("eventloop/._real_test.go", "\x00\x05\x16\x07")
+	write("eventloop/_scratch/x_test.go", "\x00")
+	write("eventloop/.hidden/x_test.go", "\x00")
+	write("goja-eventloop/go.mod", "module github.com/joeycumines/goja-eventloop\n")
+
+	got := discoverBenchmarkRoots(t, root)
+	want := []benchmarkRoot{{Package: eventloopPackage, Benchmark: "BenchmarkReal"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("discoverBenchmarkRoots = %+v, want %+v", got, want)
+	}
 }

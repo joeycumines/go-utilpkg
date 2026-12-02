@@ -346,7 +346,7 @@ func (a *Adapter) bindProcess(processObj *goja.Object) error {
 			}
 		}
 		a.requestProcessExit(code, storeExitCode)
-		a.runtime.Interrupt(processExitSignal{code: code})
+		a.runtime.Interrupt(processExitSignal{adapter: a, code: code})
 		return goja.Undefined()
 	})
 	if err != nil {

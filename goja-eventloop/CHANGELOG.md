@@ -94,9 +94,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   completion payload as another VM completion.
 - Native helpers forward VM interruptions and stack overflows as uncatchable
   completions instead of converting them to catchable JavaScript errors.
-- Persistent timer selection failures yield to the event loop after a bounded
-  number of same-pass retries, so microtasks, immediates, submissions, and `Run`
-  context cancellation are no longer starved, and the timers stay armed.
+  This holds when an exception is joined beside the interruption, and for a
+  `PromiseSettler` result callback, which now leaves its Promise pending instead
+  of rejecting it. A native panic after a bridged Promise settled is no longer
+  swallowed, and `process.exit()` racing `Abort` is not logged as a failure.
+  Formatting an abort whose cause is a JavaScript exception no longer coerces
+  the thrown value.
+- A `process.exit()` completion forwarded from another adapter's runtime is no
+  longer treated as this adapter's exit, so a joined native failure stays
+  observable.
 - The `delay(ms)` extension now uses architecture-independent bounded
   millisecond coercion and an owner-confined exactly-once bridge, so oversized
   durations cannot wrap and terminal cleanup cannot leave its native Promise

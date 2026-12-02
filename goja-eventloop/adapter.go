@@ -225,8 +225,12 @@ type timerDelayCoercion struct {
 
 type promiseJobErrorReporter func(error)
 
+// processExitSignal is the interruption value process.exit publishes. adapter
+// identifies the publisher, so a completion forwarded from another adapter is
+// never mistaken for this adapter's exit request.
 type processExitSignal struct {
-	code int
+	adapter *Adapter
+	code    int
 }
 
 func (s processExitSignal) Error() string {
@@ -608,7 +612,7 @@ func (a *Adapter) reportPromiseJobError(err error) {
 	if a.hostAbortInterruption(err) {
 		return
 	}
-	if _, ok := processExitCode(err); ok {
+	if a.ownProcessExit(err) {
 		return
 	}
 	reportPromiseJobError(a.loop, err)

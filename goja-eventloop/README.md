@@ -438,7 +438,7 @@ event loop, matching the static-construction contract of direct
 
 ## Requirements
 
-- Go 1.26.2+
+- Go 1.27.4+
 - [github.com/joeycumines/goja](https://github.com/joeycumines/goja)
 - [github.com/joeycumines/go-eventloop](https://pkg.go.dev/github.com/joeycumines/go-eventloop)
 

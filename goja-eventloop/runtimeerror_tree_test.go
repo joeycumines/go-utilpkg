@@ -344,3 +344,29 @@ func TestNativeForwardingKeepsInterruption(t *testing.T) {
 		}
 	}
 }
+
+// An interruption joined beside an exception stays uncatchable regardless of
+// sibling order; the exception must not convert the tree into a catchable throw.
+func TestNativeForwardingJoinedUncatchableTakesPrecedence(t *testing.T) {
+	a := newBoundAdapterForNode26Test(t)
+	_, exception := a.runtime.RunString(`throw new Error("catchable")`)
+	if exception == nil {
+		t.Fatal("expected an exception")
+	}
+	foreign := goja.New()
+	foreign.Interrupt("uncatchable")
+	_, interrupted := foreign.RunString(`42`)
+	if _, ok := interrupted.(*goja.InterruptedError); !ok {
+		t.Fatalf("interrupted = %T, want *goja.InterruptedError", interrupted)
+	}
+	for _, joined := range []error{errors.Join(exception, interrupted), errors.Join(interrupted, exception)} {
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			a.panicJSException(joined)
+		}()
+		if recovered != any(interrupted) {
+			t.Errorf("panicJSException(%v) forwarded %T, want the interruption", joined, recovered)
+		}
+	}
+}

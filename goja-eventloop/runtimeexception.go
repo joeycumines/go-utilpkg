@@ -82,6 +82,18 @@ func visitRuntimeErrors(err error, visit func(error) bool) bool {
 	return false
 }
 
+// runtimeUncatchableCompletion reports whether err contains an uncatchable VM
+// completion, without crossing a completion into its payload.
+func runtimeUncatchableCompletion(err error) bool {
+	return visitRuntimeErrors(err, func(err error) bool {
+		switch err.(type) {
+		case *goja.InterruptedError, *goja.StackOverflowError:
+			return true
+		}
+		return false
+	})
+}
+
 // runtimeExceptionCompletion returns the exception that err itself represents,
 // including one exposed by an opaque wrapper's As method. It does not unwrap.
 func runtimeExceptionCompletion(err error) *goja.Exception {
