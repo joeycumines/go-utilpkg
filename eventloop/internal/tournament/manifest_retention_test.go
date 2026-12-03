@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -290,10 +292,78 @@ func TestTournamentWorkspaceEntriesRemainRegistered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read monorepo workspace: %v", err)
 	}
-	workspace := string(data)
+	uses := workspaceUseDirectories(string(data))
 	for _, module := range []string{"./eventloop/internal/gojabaseline", "./eventloop/internal/tournament"} {
-		if !strings.Contains(workspace, "\n\t"+module+"\n") {
+		if _, ok := uses[module]; !ok {
 			t.Errorf("monorepo workspace omits immutable tournament module %q", module)
 		}
+	}
+}
+
+// workspaceUseDirectories returns the directories named by go.work use
+// directives, in both the single-line and block forms. Line endings follow the
+// go command's lexer: a carriage return is whitespace, so CRLF checkouts parse
+// identically to LF ones.
+func workspaceUseDirectories(workspace string) map[string]struct{} {
+	uses := make(map[string]struct{})
+	block := false
+	for _, line := range strings.Split(workspace, "\n") {
+		if block {
+			switch token := workspaceToken(line); token {
+			case ")":
+				block = false
+			case "":
+			default:
+				uses[token] = struct{}{}
+			}
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != "use" {
+			continue
+		}
+		_, argument, _ := strings.Cut(line, "use")
+		switch token := workspaceToken(argument); token {
+		case "(":
+			block = true
+		case "":
+		default:
+			uses[token] = struct{}{}
+		}
+	}
+	return uses
+}
+
+// workspaceToken returns the single go.work token at the start of text: an
+// unquoted string literal, or a bare word with any trailing comment removed.
+func workspaceToken(text string) string {
+	text = strings.TrimSpace(text)
+	if quoted, err := strconv.QuotedPrefix(text); err == nil {
+		if unquoted, err := strconv.Unquote(quoted); err == nil {
+			return unquoted
+		}
+	}
+	if comment := strings.Index(text, "//"); comment >= 0 {
+		text = text[:comment]
+	}
+	if fields := strings.Fields(text); len(fields) > 0 {
+		return fields[0]
+	}
+	return ""
+}
+
+func TestWorkspaceUseDirectoriesAcceptsGoWorkForms(t *testing.T) {
+	const lf = "go 1.27.4\n\nuse (\n\t.\n\t./eventloop // retained\n\t\"./quoted path\"\n)\n\nuse ./single\n\n// use ./commented\nreplace example.com/x => ./x\n"
+	for name, workspace := range map[string]string{
+		"lf":   lf,
+		"crlf": strings.ReplaceAll(lf, "\n", "\r\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := workspaceUseDirectories(workspace)
+			want := map[string]struct{}{".": {}, "./eventloop": {}, "./quoted path": {}, "./single": {}}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("use directories = %v, want %v", got, want)
+			}
+		})
 	}
 }

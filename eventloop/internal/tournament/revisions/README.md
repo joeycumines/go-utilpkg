@@ -1,6 +1,6 @@
 # Historical revision source
 
-This directory preserves reconstructable full-index deltas for tournament-worthy eventloop revisions that are not reachable from a durable Git ref. Each patch is applied to its pinned reachable parent, and retention tests require the exact resulting root tree.
+This directory preserves reconstructable full-index deltas for tournament-worthy eventloop revisions that are not reachable from a durable Git ref. Each patch applies to its recorded parent to produce the recorded root tree. The parents are not reachable from any published ref, so tests do not reconstruct these trees. `source_history.json` records each patch's byte count and SHA-256, and history generation verifies the patch bytes against those records.
 
 | Source record | Parent | Root tree | Eventloop tree | Patch SHA-256 |
 |---|---|---|---|---|
@@ -32,7 +32,7 @@ Source patches preserve trees, not commit object bytes. The `commits/` directory
 | `53e2f662adc245c9b63e06bb64977b0751dcff82` | 305 | `5757cc94cc79fcc877e8ff8d0b8626f6835fb5efa29cbc6ca0cf188420424c65` |
 | `1396868d29689c659ff7782760e89423aa478cf4` | 350 | `f85df86a07aa8d4effc78cc3126ec493c2d5d9db5dc0da34fcd73628e4d04821` |
 
-History generation first seeds a sanitized temporary bare SHA-1 repository with only the fixed ancestry ending at `469fd952`, then requires all thirteen archived commit IDs to be absent. It reconstructs the five missing trees through isolated indexes, writes the thirteen verified raw commit payloads as Git objects, runs strict object verification, and generates the registry only from that rehydrated authority. The retention owner independently applies each patch through a private index and object directory with reachable objects as read-only alternates. Neither path checks files out, so host file modes, filters, line-ending conversion, symlink support, ignored files, and umask cannot alter the proof.
+History generation first seeds a sanitized temporary bare SHA-1 repository with only the fixed ancestry ending at `469fd952`, then requires all thirteen archived commit IDs to be absent. It reconstructs the five missing trees through isolated indexes, writes the thirteen verified raw commit payloads as Git objects, runs strict object verification, and generates the registry only from that rehydrated authority. Generation never checks files out, so host file modes, filters, line-ending conversion, symlink support, ignored files, and umask cannot alter the result.
 
 The following unreachable objects are provenance aliases, not additional executable source variants:
 

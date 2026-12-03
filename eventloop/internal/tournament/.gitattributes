@@ -1,2 +1,2 @@
-revisions/candidates/*.patch -text
+revisions/**/*.patch -text
 component/**/*.go text eol=lf
