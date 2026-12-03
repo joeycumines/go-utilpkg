@@ -49,6 +49,9 @@ type Console struct {
 }
 
 // Snapshot is an opaque token representing a specific point in the output history.
+// The zero Snapshot denotes the start of the output. A process may write before
+// NewConsole returns, so await startup output from the zero Snapshot rather than
+// from a Snapshot taken after NewConsole.
 type Snapshot struct {
 	offset int // Byte offset in the internal buffer
 }
