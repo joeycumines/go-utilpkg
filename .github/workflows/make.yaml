@@ -71,8 +71,11 @@ jobs:
         shell: bash
         run: ${{ env.make_command }} all
 
+      # Tests goja-eventloop against its declared (published) module graph.
+      # Main only: a pull request may change goja and goja-eventloop together,
+      # and goja changes are published from main (grit) before pins advance.
       - name: Test standalone Goja adapter
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         shell: bash
         env:
           GOWORK: 'off'
