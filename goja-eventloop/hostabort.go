@@ -5,7 +5,6 @@ import (
 	"runtime"
 
 	goeventloop "github.com/joeycumines/go-eventloop"
-	"github.com/joeycumines/goja"
 )
 
 // adapterAbort is published once. cause is immutable; requestErr is protected
@@ -88,40 +87,6 @@ func (a *Adapter) Abort(cause error) error {
 
 func (a *Adapter) hostAborted() bool {
 	return a != nil && a.hostAbort.Load() != nil
-}
-
-func (a *Adapter) hostAbortInterruption(err error) bool {
-	request := a.hostAbort.Load()
-	if request == nil {
-		return false
-	}
-	return onlyHostAbortInterruption(err, request)
-}
-
-// Suppress only a tree consisting entirely of this abort's interruptions.
-// A joined native failure must remain observable, even beside cancellation.
-func onlyHostAbortInterruption(err error, request *adapterAbort) bool {
-	switch e := err.(type) {
-	case *goja.InterruptedError:
-		return e.Value() == request
-	case *goja.Exception, *goja.StackOverflowError, *runtimeExceptionError:
-		return false
-	case interface{ Unwrap() []error }:
-		found := false
-		for _, child := range e.Unwrap() {
-			if child == nil {
-				continue
-			}
-			if !onlyHostAbortInterruption(child, request) {
-				return false
-			}
-			found = true
-		}
-		return found
-	case interface{ Unwrap() error }:
-		return onlyHostAbortInterruption(e.Unwrap(), request)
-	}
-	return false
 }
 
 // retireHostJavaScript linearizes terminal JS retirement with Abort. Holding

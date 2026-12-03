@@ -82,6 +82,39 @@ func visitRuntimeErrors(err error, visit func(error) bool) bool {
 	return false
 }
 
+// onlyRuntimeErrors requires every non-nil leaf of a native error tree to
+// match. Like visitRuntimeErrors, a VM completion is a leaf: its payload is
+// data, even when it implements error. Empty wrappers are not completions.
+func onlyRuntimeErrors(err error, match func(error) bool) bool {
+	if err == nil {
+		return false
+	}
+	if match(err) {
+		return true
+	}
+	switch err.(type) {
+	case *goja.Exception, *goja.InterruptedError, *goja.StackOverflowError, *runtimeExceptionError:
+		return false
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		found := false
+		for _, child := range wrapped.Unwrap() {
+			if child == nil {
+				continue
+			}
+			if !onlyRuntimeErrors(child, match) {
+				return false
+			}
+			found = true
+		}
+		return found
+	case interface{ Unwrap() error }:
+		return onlyRuntimeErrors(wrapped.Unwrap(), match)
+	}
+	return false
+}
+
 // runtimeUncatchableCompletion reports whether err contains an uncatchable VM
 // completion, without crossing a completion into its payload.
 func runtimeUncatchableCompletion(err error) bool {

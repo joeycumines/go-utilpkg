@@ -1,7 +1,6 @@
 package goja
 
 import (
-	"fmt"
 	"reflect"
 
 	"github.com/joeycumines/goja/unistring"
@@ -132,8 +131,9 @@ type asyncArrowFuncObject struct {
 type nativeFuncObject struct {
 	baseFuncObject
 
-	f         func(FunctionCall) Value
-	construct func(args []Value, newTarget *Object) *Object
+	f           func(FunctionCall) Value
+	construct   func(args []Value, newTarget *Object) *Object
+	initialName unistring.String
 }
 
 // iteratorNextFunction contains a special shortcut which can be used to get the next iterator result without
@@ -176,7 +176,15 @@ type generatorObject struct {
 }
 
 func (f *nativeFuncObject) source() String {
-	return newStringValue(fmt.Sprintf("function %s() { [native code] }", nilSafe(f.getStr("name", nil)).toString()))
+	return nativeFunctionSource(stringValueFromRaw(f.initialName))
+}
+
+func nativeFunctionSource(name String) String {
+	return asciiString("function ").Concat(name).Concat(asciiString("() { [native code] }"))
+}
+
+func (f *boundFuncObject) source() String {
+	return nativeFunctionSource(stringEmpty)
 }
 
 func (f *nativeFuncObject) export(*objectExportCtx) interface{} {
@@ -544,6 +552,13 @@ func (f *baseFuncObject) init(name unistring.String, length Value) {
 	f._put("length", &f.lenProp)
 
 	f._putProp("name", stringValueFromRaw(name), false, false, true)
+}
+
+func (f *nativeFuncObject) init(name unistring.String, length Value) {
+	// [[InitialName]] is immutable metadata. Function.prototype.toString must
+	// not read or coerce the configurable JavaScript name property.
+	f.initialName = name
+	f.baseFuncObject.init(name, length)
 }
 
 func hasInstance(val *Object, v Value) bool {

@@ -78,6 +78,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- EventTarget listener interruptions and stack overflows unwind dispatch before
+  later native listeners can run. Synchronous EventTarget and AbortSignal
+  dispatch inside process exit handlers remains supported; nested script exit
+  and host abort stop the remaining abort algorithms and dependent signals.
+- Native terminal finalization runs even when a timer cleanup accessor panics
+  or calls `runtime.Goexit`, preserving the original diagnostic while retiring
+  private roots and disposing pending tracked results.
+- Submitted callbacks, process events, and Promise diagnostics preserve native
+  failures joined beside this adapter's `process.exit()` completion. Pure exit
+  and abort completions remain quiet, including when joined together.
+- Invalid Promise constructor diagnostics avoid user coercion hooks, function
+  name accessors, and Proxy traps. Function descriptions use Goja's immutable
+  source metadata, including for native, bound, and proxied functions.
+- Timer expiry conversion routes uncatchable VM completions through the host
+  control policy without adding timer-selection retries or changing ordinary
+  native conversion-failure behavior.
 - Handled timer-selection errors resume the current timer pass before pending
   ticks, microtasks, or immediates, including when the handler unrefs the timer.
   Persistent selection errors still yield to native shutdown and close requests.

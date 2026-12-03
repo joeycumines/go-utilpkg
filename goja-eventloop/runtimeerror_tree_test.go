@@ -211,12 +211,12 @@ func TestHostAbortJoinedFailureRemainsObservable(t *testing.T) {
 	_, interrupted := vm.RunString(`42`)
 	var a Adapter
 	a.hostAbort.Store(request)
-	if !a.hostAbortInterruption(wrapRuntimeError("abort", errors.Join(interrupted))) {
+	if terminal, report := a.handleRuntimeControl(wrapRuntimeError("abort", errors.Join(interrupted))); !terminal || report {
 		t.Fatal("pure cancellation not recognized")
 	}
 	sibling := errors.New("real failure")
 	joined := wrapRuntimeError("joined", errors.Join(interrupted, sibling))
-	if a.hostAbortInterruption(joined) {
+	if terminal, report := a.handleRuntimeControl(joined); !terminal || !report {
 		t.Fatal("joined real failure suppressed")
 	}
 	if !errors.Is(joined, sibling) {

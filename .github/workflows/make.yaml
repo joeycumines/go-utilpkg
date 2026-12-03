@@ -50,6 +50,8 @@ jobs:
           echo "make_command=make -j $env:number_of_cpus" >> $env:GITHUB_ENV
 
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
@@ -63,11 +65,11 @@ jobs:
 
       - name: Run build (Linux/macOS)
         if: runner.os != 'Windows'
-        run: ${{ env.make_command }}
+        run: ${{ env.make_command }} all
       - name: Run build (Windows)
         if: runner.os == 'Windows'
         shell: bash
-        run: ${{ env.make_command }}
+        run: ${{ env.make_command }} all
 
       - name: Test standalone Goja adapter
         if: ${{ !cancelled() }}

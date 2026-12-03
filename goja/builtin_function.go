@@ -53,13 +53,14 @@ func (r *Runtime) builtin_generatorFunction(args []Value, proto *Object) *Object
 }
 
 func (r *Runtime) functionproto_toString(call FunctionCall) Value {
-	obj := r.toObject(call.This)
-	switch f := obj.self.(type) {
-	case funcObjectImpl:
-		return f.source()
-	case *proxyObject:
-		if _, ok := f.target.self.(funcObjectImpl); ok {
-			return asciiString("function () { [native code] }")
+	if obj, ok := call.This.(*Object); ok {
+		if f, ok := obj.self.(funcObjectImpl); ok {
+			return f.source()
+		}
+		// Callable exotic objects, including nested and revoked Proxies,
+		// have native source without inspecting their target or properties.
+		if _, ok := obj.self.assertCallable(); ok {
+			return nativeFunctionSource(stringEmpty)
 		}
 	}
 	panic(r.NewTypeError("Function.prototype.toString requires that 'this' be a Function"))

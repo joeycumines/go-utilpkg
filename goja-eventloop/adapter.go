@@ -609,10 +609,7 @@ func (a *Adapter) hiddenState(store *goja.Object, key *goja.Object) goja.Value {
 }
 
 func (a *Adapter) reportPromiseJobError(err error) {
-	if a.hostAbortInterruption(err) {
-		return
-	}
-	if a.ownProcessExit(err) {
+	if terminal, report := a.handleRuntimeControl(err); terminal && !report {
 		return
 	}
 	reportPromiseJobError(a.loop, err)

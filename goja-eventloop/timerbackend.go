@@ -308,7 +308,22 @@ func (a *Adapter) runTimerBackendWake(wake *timerBackendWake) {
 		return
 	}
 
-	if expiry := result.ToFloat(); expiry == 0 || math.IsNaN(expiry) {
+	// Node converts the returned expiry outside its timer-selection retry
+	// loop. Preserve that boundary: ordinary conversion failures retain the
+	// native callback-panic contract, while uncatchable VM completions follow
+	// the same host control policy as the timer processor itself.
+	var expiry float64
+	if err := a.runHostOperation(func() error {
+		expiry = result.ToFloat()
+		return nil
+	}); err != nil {
+		if !runtimeUncatchableCompletion(err) {
+			panic(err)
+		}
+		a.handleHostCallbackResult("timer.backend", err)
+		return
+	}
+	if expiry == 0 || math.IsNaN(expiry) {
 		a.retireTimerBackendCarrier()
 	} else {
 		a.timersMu.Lock()

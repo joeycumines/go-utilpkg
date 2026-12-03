@@ -51,6 +51,10 @@ func (a *Adapter) bindNativePromiseExtensionsLimit(promise *goja.Object, element
 	if err != nil {
 		return err
 	}
+	functionToString, err := runtimeIntrinsicCallable(a.runtime, goja.IntrinsicFunctionToString, "Function.prototype.toString")
+	if err != nil {
+		return err
+	}
 	factoryValue, err := a.runtime.RunString(`
 		(function (
 			Promise,
@@ -415,12 +419,30 @@ func (a *Adapter) bindNativePromiseExtensionsLimit(promise *goja.Object, element
 	})
 	notConstructorDescription := a.runtime.ToValue(func(call goja.FunctionCall) goja.Value {
 		value := call.Argument(0)
-		if _, ok := goja.AssertFunction(value); ok {
-			return a.runtime.ToValue(value.String())
-		}
 		object, ok := value.(*goja.Object)
 		if !ok || object == nil {
 			return a.runtime.ToValue(value.String())
+		}
+		// Node describes Proxy targets without invoking their traps. A
+		// revoked Proxy has a null target, including when it is callable.
+		for {
+			target, proxy := a.proxyTarget(object)
+			if !proxy {
+				break
+			}
+			if target == nil {
+				return a.runtime.ToValue("null")
+			}
+			object = target
+		}
+		if _, ok := goja.AssertFunction(object); ok {
+			// The intrinsic reads immutable source metadata; ordinary string
+			// conversion would consult user coercion hooks and name accessors.
+			description, err := functionToString(object)
+			if err != nil {
+				panic(err)
+			}
+			return description
 		}
 		if object.Prototype() == nil {
 			return a.runtime.ToValue("[object Object]")

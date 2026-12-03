@@ -25,27 +25,6 @@ type processEmitOutcome struct {
 	terminal         bool
 }
 
-// runHostOperation is the outer completion boundary for native loop callbacks
-// that enter JavaScript. Unlike Goja callables, direct value operations can
-// panic with an uncatchable VM completion, which Runtime.Try does not catch.
-// Return those completions for the adapter's error policy; ordinary native
-// panics and runtime.Goexit retain the event loop's callback contract.
-func (a *Adapter) runHostOperation(fn func() error) (err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			completion, ok := recovered.(error)
-			if !ok || !runtimeUncatchableCompletion(completion) {
-				panic(recovered)
-			}
-			err = completion
-		}
-	}()
-	if exception := a.runtime.Try(func() { err = fn() }); exception != nil {
-		err = exception
-	}
-	return
-}
-
 func (a *Adapter) callHostCallback(name string, fn goja.Callable, this goja.Value, args ...goja.Value) bool {
 	return a.callHostCallbackGated(name, fn, this, false, args...)
 }
@@ -60,31 +39,6 @@ func (a *Adapter) callHostCallbackGated(name string, fn goja.Callable, this goja
 
 func (a *Adapter) handleHostCallbackResult(name string, err error) bool {
 	return a.handleHostCallbackError(name, err, "uncaughtException")
-}
-
-func processExitCode(err error) (code int, ok bool) {
-	signal, ok := processExitSignalOf(err)
-	return signal.code, ok
-}
-
-func processExitSignalOf(err error) (signal processExitSignal, ok bool) {
-	visitRuntimeErrors(err, func(err error) bool {
-		// process.exit publishes this exact native payload. Do not search an
-		// arbitrary interrupt cause or a catchable GoError for control signals.
-		if interrupted, yes := err.(*goja.InterruptedError); yes {
-			err, _ = interrupted.Value().(error)
-		}
-		signal, ok = err.(processExitSignal)
-		return ok
-	})
-	return
-}
-
-// ownProcessExit reports whether err carries this adapter's process.exit
-// request, rather than one forwarded from another adapter's runtime.
-func (a *Adapter) ownProcessExit(err error) bool {
-	signal, ok := processExitSignalOf(err)
-	return ok && signal.adapter == a
 }
 
 func (a *Adapter) parseProcessExitCode(value goja.Value) (int, bool) {
@@ -241,21 +195,13 @@ func (a *Adapter) handleHostCallbackError(name string, err error, origin string)
 	if err == nil {
 		return false
 	}
-	if a.hostAbortInterruption(err) {
-		return false
-	}
-	if a.ownProcessExit(err) {
-		a.runtime.ClearInterrupt()
+	if terminal, report := a.handleRuntimeControl(err); terminal {
+		if report {
+			a.reportHostCallbackError(name, err)
+		}
 		return false
 	}
 	err = wrapRuntimeExceptionError("invoke "+name, err)
-	if a.hostAborted() {
-		// Cancellation is a host control signal, not a script exception. Keep
-		// real callback failures observable without entering another handler or
-		// replacing the script's recorded exit status during host shutdown.
-		a.reportHostCallbackError(name, err)
-		return false
-	}
 	if origin == "" {
 		origin = "uncaughtException"
 	}
@@ -478,22 +424,13 @@ func (a *Adapter) emitProcessOutcome(event string, args ...goja.Value) processEm
 		result, err = emit(a.processObj, callArgs...)
 		return err
 	})
-	if a.hostAbortInterruption(err) {
-		return processEmitOutcome{emitted: true, terminal: true}
-	}
-	// process.exit stays a script control signal even if Abort arrived after
-	// it unwound JavaScript.
-	if a.ownProcessExit(err) {
-		a.runtime.ClearInterrupt()
-		return processEmitOutcome{emitted: true, terminal: true}
-	}
-	err = wrapRuntimeError("emit process event", err)
-	if a.hostAborted() {
-		if err != nil {
+	if terminal, report := a.handleRuntimeControl(err); terminal {
+		if report {
 			a.reportHostCallbackError("process."+event, err)
 		}
 		return processEmitOutcome{emitted: true, terminal: true}
 	}
+	err = wrapRuntimeError("emit process event", err)
 	if notCallable {
 		err := errors.New("process.emit is not a function")
 		a.abortProcessEmitter(event, err)

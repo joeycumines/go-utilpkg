@@ -496,7 +496,16 @@ func (a *Adapter) invokeEventListener(wrapper *eventTargetWrapper, info *eventTa
 }
 
 func (a *Adapter) queueEventTargetError(err error) {
-	if err == nil || a.exiting.Load() {
+	if err == nil {
+		return
+	}
+	// Only catchable listener failures belong on the next-tick exception
+	// path. A VM completion must unwind this dispatch before another native
+	// listener can run, just as an uncatchable handleEvent getter already does.
+	if runtimeUncatchableCompletion(err) {
+		panic(err)
+	}
+	if a.exiting.Load() {
 		return
 	}
 	err = wrapRuntimeExceptionError("invoke EventTarget listener", err)

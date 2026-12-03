@@ -73,10 +73,10 @@ var timerRootNames = [...]string{
 	"immediateHead", "immediateTail", "immediateOutstanding", "immediatePrevious",
 }
 
-// clearAbortedTimerRoots severs private retention without executing JavaScript.
+// retireTimerRoots severs private retention without executing JavaScript.
 // Each cell was sealed as a writable own data property at Bind; the object is
 // inaccessible to scripts. Redefinition cannot invoke user accessors or traps.
-func (a *Adapter) clearAbortedTimerRoots() {
+func (a *Adapter) retireTimerRoots() {
 	if a.timerRoots == nil {
 		return
 	}
@@ -88,15 +88,27 @@ func (a *Adapter) clearAbortedTimerRoots() {
 }
 
 // terminateCleanup runs as the terminal runtime owner. Ordinary completion
-// clears observable timer fields; host abort retires only private roots and Go
-// mirrors because no user JavaScript may execute after permanent VM abortion.
+// clears observable timer fields. Register native finalization before any
+// settlement observer or timer accessor can unwind through panic or Goexit;
+// the loop still owns reporting that original native completion.
 func (a *Adapter) terminateCleanup() {
 	if a == nil {
 		return
 	}
 	a.exiting.Store(true)
+	timersCleared := false
+	defer func() { a.finalizeTerminalCleanup(timersCleared) }()
+	timersCleared = a.terminateJavaScript()
+}
+
+// terminateJavaScript is the observing phase. A false result means the timer
+// terminator did not complete; its private roots still need native retirement.
+func (a *Adapter) terminateJavaScript() bool {
 	for _, state := range a.takeDelayStates() {
 		a.settleClaimedDelay(state, false, goja.Undefined())
+	}
+	if a.timerTerminator == nil || a.hostAborted() {
+		return false
 	}
 	a.timersMu.Lock()
 	timerHandles := make([]any, 0, len(a.timerRegistry.states))
@@ -118,21 +130,26 @@ func (a *Adapter) terminateCleanup() {
 		}
 	}
 	a.immediatesMu.Unlock()
-	if a.timerTerminator != nil && !a.hostAborted() {
-		if _, err := a.timerTerminator(
-			goja.Undefined(),
-			a.runtime.NewArray(timerHandles...),
-			a.runtime.NewArray(immediateHandles...),
-		); err != nil {
-			a.handleHostCallbackResult("timer.terminate", err)
-		}
+	if _, err := a.timerTerminator(
+		goja.Undefined(),
+		a.runtime.NewArray(timerHandles...),
+		a.runtime.NewArray(immediateHandles...),
+	); err != nil {
+		a.handleHostCallbackResult("timer.terminate", err)
+		return false
 	}
+	return true
+}
+
+// finalizeTerminalCleanup does not evaluate JavaScript or visit user-controlled
+// timer properties. Native Promise observers retain their settlement contract.
+func (a *Adapter) finalizeTerminalCleanup(timersCleared bool) {
 	// Abort may arrive while the ordinary terminator is running. Join its
 	// complete gate/VM publication before native disposal, then seal further
 	// abort requests. All remaining operations avoid user property access and
 	// JavaScript execution, including if the terminator skipped its finally.
-	if a.retireHostJavaScript() {
-		a.clearAbortedTimerRoots()
+	if a.retireHostJavaScript() || !timersCleared {
+		a.retireTimerRoots()
 	}
 	a.retireTimerBackendCarrier()
 
@@ -156,8 +173,6 @@ func (a *Adapter) terminateCleanup() {
 	}
 	a.immediates = make(map[uint64]*adapterImmediate)
 	a.immediatesMu.Unlock()
-
-	a.sweepTrackedBridges()
 
 	a.processEmitterCore = nil
 	a.processMu.Lock()
@@ -189,4 +204,8 @@ func (a *Adapter) terminateCleanup() {
 		a.dispatchJSEvents.Delete(key)
 		return true
 	})
+
+	// Release passive state before invoking native settlement observers. The
+	// runtime is retired even while an observer completes its native work.
+	a.sweepTrackedBridges()
 }
