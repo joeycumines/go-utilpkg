@@ -46,9 +46,9 @@
 // Adapter.Bind keeps Goja's native global Promise constructor and prototype as
 // the JavaScript intrinsics. Native Goja promise jobs such as async/await
 // continuations are routed into the event loop's microtask queue. Bind replaces
-// Promise.all, Promise.race, Promise.allSettled, and Promise.any with wrappers
-// for the declared Node semantics. Promise.withResolvers and Promise.try are
-// installed only when absent.
+// Promise.all, Promise.race, Promise.allSettled, Promise.any,
+// Promise.withResolvers, and Promise.try with wrappers for the declared Node
+// semantics, independent of the linked Goja version or preinstalled methods.
 //
 // Process APIs:
 //   - process.on / once / off / emit / listenerCount / emitWarning
@@ -153,8 +153,9 @@
 // predicates; they return true only while the exact runtime/loop pair remains
 // claimed by that adapter.
 // JavaScript exceptions raised by direct Goja operations inside a submitted
-// callback enter the adapter's uncaught-exception path; native Go panics retain
-// the event loop callback-panic contract.
+// callback enter the adapter's uncaught-exception path. Host abort and
+// process.exit completions follow the same control path as JavaScript callbacks;
+// native Go panics and runtime.Goexit retain the event loop contract.
 // [Adapter.NewPromise] is owner-only. Its returned [PromiseSettler] may be used
 // from another goroutine; result callbacks and native settlement execute under
 // the logical owner.

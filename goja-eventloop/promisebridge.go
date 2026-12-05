@@ -27,6 +27,7 @@ type promiseSettlementState struct {
 
 type promiseSettlementPayload struct {
 	adapter *Adapter
+	promise *goja.Promise
 	resolve func(any) error
 	reject  func(any) error
 }
@@ -46,6 +47,7 @@ func (a *Adapter) NewPromise() (goja.Value, *PromiseSettler) {
 	state := new(promiseSettlementState)
 	state.payload.Store(&promiseSettlementPayload{
 		adapter: a,
+		promise: promise,
 		resolve: resolve,
 		reject:  reject,
 	})
@@ -83,7 +85,7 @@ func (s *PromiseSettler) settle(result func(*goja.Runtime) any, rejected bool) e
 		return ErrAdapterInvalid
 	}
 	return payload.adapter.Submit(func(runtime *goja.Runtime) {
-		payload.adapter.runPromiseSettlement(runtime, result, rejected, payload.resolve, payload.reject)
+		payload.adapter.runPromiseSettlement(runtime, result, rejected, payload.promise, payload.resolve, payload.reject)
 	})
 }
 
@@ -91,23 +93,61 @@ func (a *Adapter) runPromiseSettlement(
 	runtime *goja.Runtime,
 	result func(*goja.Runtime) any,
 	rejected bool,
+	promise *goja.Promise,
 	resolve func(any) error,
 	reject func(any) error,
 ) {
 	returned := false
+	settling := false
 	defer func() {
 		if returned {
 			return
 		}
 		reason := recover()
+		if a.hostAborted() {
+			// Abort owns the pending result now. Do not publish its VM
+			// interruption (or a late native failure) as a Promise value;
+			// tracked promises are disposed by the terminal owner. Genuine
+			// failures remain observable through the existing error boundary.
+			if err, ok := reason.(error); ok {
+				a.reportPromiseJobError(wrapRuntimeError("produce adapter promise result", err))
+			} else if reason != nil {
+				panic(reason)
+			}
+			return
+		}
+		if settling && promise != nil && promise.State() != goja.PromiseStatePending {
+			// A native failure after settlement (for example in a settlement
+			// observer) cannot reject the promise; keep it observable through
+			// the event loop's callback panic boundary. Goexit keeps unwinding.
+			if reason != nil {
+				panic(reason)
+			}
+			return
+		}
+		if err, ok := reason.(error); ok && runtimeUncatchableCompletion(err) {
+			// An uncatchable VM completion is not a JavaScript value. Leave the
+			// promise pending and let the Submit boundary apply the adapter's
+			// completion policy (process.exit, interruption, stack overflow).
+			panic(reason)
+		}
 		if reason == nil {
+			// Goexit still unwinds the callback after this deferred disposal;
+			// the event loop contains and reports that goroutine exit.
 			reason = errPromiseResultExit
 		}
 		if err := reject(reason); err != nil {
-			a.reportPromiseJobError(wrapRuntimeError("reject adapter promise result", err))
+			a.handlePromiseSettlementError(promise, reject, "reject adapter promise result", err)
 		}
 	}()
-	value := invokePromiseResult(runtime, result)
+	value := result(runtime)
+	if a.hostAborted() {
+		// A native producer can finish after Abort returns. Its continuation
+		// must observe cancellation before entering either resolving function.
+		returned = true
+		return
+	}
+	settling = true
 	var err error
 	if rejected {
 		err = reject(value)
@@ -116,22 +156,34 @@ func (a *Adapter) runPromiseSettlement(
 	}
 	returned = true
 	if err != nil {
-		a.reportPromiseJobError(wrapRuntimeError("settle adapter promise", err))
+		a.handlePromiseSettlementError(promise, reject, "settle adapter promise", err)
 	}
 }
 
-func invokePromiseResult(runtime *goja.Runtime, result func(*goja.Runtime) any) (value any) {
-	returned := false
-	defer func() {
-		panicValue := recover()
-		if panicValue != nil {
-			panic(panicValue)
+func (a *Adapter) handlePromiseSettlementError(
+	promise *goja.Promise,
+	reject func(any) error,
+	context string,
+	err error,
+) {
+	if a.hostAborted() {
+		a.reportPromiseJobError(wrapRuntimeError(context, err))
+		return
+	}
+	// A settlement value that cannot cross into this runtime (for example a
+	// goja.Value owned by another runtime) must reject the still-pending
+	// promise with the resulting TypeError rather than merely report a job
+	// error, so the bridge keeps its exactly-once, loop-surviving contract.
+	// Use a direct type assertion so *goja.InterruptedError wrapping a
+	// *goja.Exception is never misclassified as a catchable conversion error,
+	// and only reject when the promise is still pending so post-settlement
+	// hook exceptions are not silently dropped.
+	if exception, ok := err.(*goja.Exception); ok && exception != nil &&
+		exception.Value() != nil && promise != nil && promise.State() == goja.PromiseStatePending {
+		if rerr := reject(exception.Value()); rerr != nil {
+			a.reportPromiseJobError(wrapRuntimeError("reject adapter promise result", rerr))
 		}
-		if !returned {
-			panic(errPromiseResultExit)
-		}
-	}()
-	value = result(runtime)
-	returned = true
-	return value
+		return
+	}
+	a.reportPromiseJobError(wrapRuntimeError(context, err))
 }

@@ -1,0 +1,2 @@
+# Oracle digests authenticate the checked-out JavaScript bytes.
+*.js text eol=lf

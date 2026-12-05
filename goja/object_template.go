@@ -1,7 +1,6 @@
 package goja
 
 import (
-	"fmt"
 	"math"
 	"reflect"
 	"sort"
@@ -31,8 +30,9 @@ type templatedObject struct {
 type templatedFuncObject struct {
 	templatedObject
 
-	f         func(FunctionCall) Value
-	construct func(args []Value, newTarget *Object) *Object
+	f           func(FunctionCall) Value
+	construct   func(args []Value, newTarget *Object) *Object
+	initialName String
 }
 
 // This type exists because Array.prototype is supposed to be an array itself and I could not find
@@ -324,6 +324,9 @@ func (r *Runtime) newTemplatedFuncObject(tmpl *objectTemplate, obj *Object, f fu
 		},
 		f:         f,
 		construct: ctor,
+		// Every function template supplies its builtin name as an own data
+		// property. Capture that metadata before JavaScript can replace it.
+		initialName: tmpl.props["name"](r).(*valueProperty).value.(String),
 	}
 	obj.self = o
 	o.init()
@@ -331,7 +334,7 @@ func (r *Runtime) newTemplatedFuncObject(tmpl *objectTemplate, obj *Object, f fu
 }
 
 func (f *templatedFuncObject) source() String {
-	return newStringValue(fmt.Sprintf("function %s() { [native code] }", nilSafe(f.getStr("name", nil)).toString()))
+	return nativeFunctionSource(f.initialName)
 }
 
 func (f *templatedFuncObject) export(*objectExportCtx) interface{} {

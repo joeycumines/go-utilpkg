@@ -55,8 +55,11 @@ func markAbortSignal(state *abortSignalState, reason goja.Value) {
 	state.mu.Unlock()
 }
 
-func (a *Adapter) abortSignalSequence(iterable goja.Value) []*abortSignalState {
-	if iterable == nil || goja.IsUndefined(iterable) || goja.IsNull(iterable) || a.getIterator == nil {
+func (a *Adapter) abortSignalSequence(iterable goja.Value) ([]*abortSignalState, []goja.Value) {
+	if iterable == nil || a.getIterator == nil {
+		panic(a.runtime.NewTypeError("AbortSignal.any requires an iterable"))
+	}
+	if _, ok := iterable.(*goja.Object); !ok {
 		panic(a.runtime.NewTypeError("AbortSignal.any requires an iterable"))
 	}
 	iteratorMethod, err := a.getIterator(goja.Undefined(), iterable)
@@ -80,7 +83,10 @@ func (a *Adapter) abortSignalSequence(iterable goja.Value) []*abortSignalState {
 		panic(a.runtime.NewTypeError("AbortSignal.any iterator.next must be a function"))
 	}
 
-	var signals []*abortSignalState
+	var (
+		signals []*abortSignalState
+		objects []goja.Value
+	)
 	for {
 		nextValue, err := next(iterator)
 		if err != nil {
@@ -91,22 +97,17 @@ func (a *Adapter) abortSignalSequence(iterable goja.Value) []*abortSignalState {
 			panic(a.runtime.NewTypeError("AbortSignal.any iterator result must be an object"))
 		}
 
-		var (
-			done   bool
-			signal *abortSignalState
-		)
-		if exception := a.runtime.Try(func() {
-			done = nextResult.Get("done").ToBoolean()
-			if !done {
-				signal = a.abortSignalValue(nextResult.Get("value"))
-			}
-		}); exception != nil {
-			panic(exception.Value())
+		doneVal := nextResult.Get("done")
+		if doneVal != nil && doneVal.ToBoolean() {
+			return signals, objects
 		}
-		if done {
-			return signals
+		value := nextResult.Get("value")
+		signal, ok := a.abortSignalStateValue(value)
+		if !ok {
+			panic(a.runtime.NewTypeError("AbortSignal.any requires AbortSignal instances"))
 		}
 		signals = append(signals, signal)
+		objects = append(objects, value)
 	}
 }
 

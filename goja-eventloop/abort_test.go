@@ -2,6 +2,7 @@ package gojaeventloop
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -761,4 +762,198 @@ func TestAbortSignal_Timeout_Zero(t *testing.T) {
 
 	_ = loop.Shutdown(context.Background())
 	<-done
+}
+
+func TestAbortSignalAnyTimeoutSurvivesGCWithoutObservers(t *testing.T) {
+	loop, err := goeventloop.New(goeventloop.WithAutoExit(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := goja.New()
+	adapter, err := New(loop, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Bind(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Set("forceGC", func() {
+		for range 5 {
+			runtime.GC()
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = rt.RunString(`
+		globalThis.dep = AbortSignal.any([AbortSignal.timeout(40)]);
+		forceGC();
+		globalThis.result = "";
+		setTimeout(function() {
+			globalThis.result = String(dep.aborted) + ":" + (dep.reason ? dep.reason.name : "none");
+		}, 120);
+	`)
+	if err != nil {
+		t.Fatalf("setup script failed: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := loop.Run(ctx); err != nil {
+		t.Fatalf("loop.Run failed: %v", err)
+	}
+	if got := rt.Get("result").String(); got != "true:TimeoutError" {
+		t.Fatalf("result = %q, want %q (timeout source was prematurely collected)", got, "true:TimeoutError")
+	}
+}
+
+func TestAbortSignalAnySequenceValidation(t *testing.T) {
+	loop, err := goeventloop.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = loop.Close() }()
+	rt := goja.New()
+	adapter, err := New(loop, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Bind(); err != nil {
+		t.Fatal(err)
+	}
+
+	v, err := rt.RunString(`
+		const results = [];
+		// Primitive string must throw TypeError per WebIDL sequence<T>.
+		try {
+			AbortSignal.any("");
+			results.push("empty-string:ok");
+		} catch (e) {
+			results.push("empty-string:" + e.name);
+		}
+		// Iterator result without 'done' property must not panic.
+		const c = new AbortController();
+		let step = 0;
+		const omittedDone = {
+			[Symbol.iterator]() {
+				return {
+					next() {
+						if (step++ === 0) return { value: c.signal };
+						return { done: true };
+					}
+				};
+			}
+		};
+		const dep = AbortSignal.any(omittedDone);
+		c.abort("ok");
+		results.push("omitted-done:" + dep.aborted + ":" + dep.reason);
+		results.join("|");
+	`)
+	if err != nil {
+		t.Fatalf("sequence validation script failed: %v", err)
+	}
+	want := "empty-string:TypeError|omitted-done:true:ok"
+	if got := v.String(); got != want {
+		t.Fatalf("sequence validation = %q, want %q", got, want)
+	}
+}
+
+func TestAbortSignalDispatchStopsOnProcessExit(t *testing.T) {
+	loop, err := goeventloop.New(goeventloop.WithAutoExit(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := goja.New()
+	adapter, err := New(loop, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Bind(); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = rt.RunString(`
+		globalThis.trace = [];
+		const c = new AbortController();
+		const dep = AbortSignal.any([c.signal]);
+		c.signal.addEventListener("abort", function() {
+			trace.push("root-1");
+			process.exit(0);
+		});
+		c.signal.addEventListener("abort", function() {
+			trace.push("root-2");
+		});
+		dep.addEventListener("abort", function() {
+			trace.push("dep");
+		});
+		setImmediate(function() {
+			c.abort("stop");
+		});
+	`)
+	if err != nil {
+		t.Fatalf("setup script failed: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := loop.Run(ctx); err != nil {
+		t.Fatalf("loop.Run failed: %v", err)
+	}
+	v, err := rt.RunString(`trace.join(",")`)
+	if err != nil {
+		t.Fatalf("read trace: %v", err)
+	}
+	if got := v.String(); got != "root-1" {
+		t.Fatalf("abort dispatch trace after process.exit = %q, want %q", got, "root-1")
+	}
+}
+
+func TestAbortDispatchNonHostInterruptDoesNotHaltChain(t *testing.T) {
+	// Produce a real *goja.InterruptedError from an unrelated runtime so the
+	// test adapter itself is neither exiting nor host-aborted.
+	foreignRT := goja.New()
+	foreignRT.Interrupt("foreign-interrupt")
+	_, foreignErr := foreignRT.RunString(`while (true) {}`)
+	foreignInterrupt, ok := foreignErr.(*goja.InterruptedError)
+	if !ok || foreignInterrupt == nil {
+		t.Fatalf("expected *goja.InterruptedError from foreign runtime, got %T (%v)", foreignErr, foreignErr)
+	}
+
+	_, loop, rt, adapter := newAutoExitAdapter(t)
+	defer func() { _ = loop.Close() }()
+
+	var trace []string
+	if err := rt.Set("record", func(step string) {
+		trace = append(trace, step)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.RunString(`
+		globalThis.c = new AbortController();
+		globalThis.dep = AbortSignal.any([c.signal]);
+		c.signal.addEventListener("abort", function() { record("root-event"); });
+		dep.addEventListener("abort", function() { record("dep-event"); });
+	`); err != nil {
+		t.Fatalf("setup script: %v", err)
+	}
+
+	signalVal := rt.Get("c").ToObject(rt).Get("signal")
+	if _, aborted, ok := adapter.TrackAbortSignal(signalVal, func() {
+		trace = append(trace, "alg-1")
+		panic(foreignInterrupt)
+	}); !ok || aborted {
+		t.Fatalf("TrackAbortSignal alg-1 = (aborted=%v, ok=%v), want (false, true)", aborted, ok)
+	}
+	if _, aborted, ok := adapter.TrackAbortSignal(signalVal, func() {
+		trace = append(trace, "alg-2")
+	}); !ok || aborted {
+		t.Fatalf("TrackAbortSignal alg-2 = (aborted=%v, ok=%v), want (false, true)", aborted, ok)
+	}
+
+	_, runErr := rt.RunString(`c.abort("reason")`)
+	if runErr != foreignInterrupt {
+		t.Fatalf("c.abort error = %#v, want foreign *goja.InterruptedError", runErr)
+	}
+	want := "alg-1,alg-2,root-event,dep-event"
+	if got := strings.Join(trace, ","); got != want {
+		t.Fatalf("abort dispatch trace = %q, want %q", got, want)
+	}
 }

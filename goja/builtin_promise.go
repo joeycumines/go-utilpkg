@@ -486,13 +486,14 @@ func (r *Runtime) newPromiseCapability(c *Object) *promiseCapability {
 		pcap.resolveObj, pcap.rejectObj = p.createResolvingFunctions()
 		pcap.promise = p.val
 	} else {
-		var resolve, reject Value
+		resolve := _undefined
+		reject := _undefined
 		executor := r.newNativeFunc(func(call FunctionCall) Value {
-			if resolve != nil {
-				panic(r.NewTypeError("resolve is already set"))
-			}
-			if reject != nil {
-				panic(r.NewTypeError("reject is already set"))
+			// GetCapabilitiesExecutor: calling the executor with undefined
+			// arguments any number of times is fine; once either resolve or
+			// reject is non-undefined, any subsequent call throws a TypeError.
+			if resolve != _undefined || reject != _undefined {
+				panic(r.NewTypeError("Promise executor has already been invoked with non-undefined arguments"))
 			}
 			if arg := call.Argument(0); arg != _undefined {
 				resolve = arg
@@ -500,13 +501,17 @@ func (r *Runtime) newPromiseCapability(c *Object) *promiseCapability {
 			if arg := call.Argument(1); arg != _undefined {
 				reject = arg
 			}
-			return nil
+			return _undefined
 		}, "", 2)
 		pcap.promise = r.toConstructor(c)([]Value{executor}, c)
+		if _, ok := assertCallable(resolve); !ok {
+			panic(r.NewTypeError("Promise resolve or reject function is not callable"))
+		}
+		if _, ok := assertCallable(reject); !ok {
+			panic(r.NewTypeError("Promise resolve or reject function is not callable"))
+		}
 		pcap.resolveObj = r.toObject(resolve)
-		r.toCallable(pcap.resolveObj) // make sure it's callable
 		pcap.rejectObj = r.toObject(reject)
-		r.toCallable(pcap.rejectObj)
 	}
 	return pcap
 }
@@ -760,7 +765,7 @@ func (r *Runtime) promise_try(call FunctionCall) Value {
 		pcap.reject(ex.val)
 		return pcap.promise
 	}
-	return r.promiseResolve(c, result)
+	return r.promiseResolve(c, nilSafe(result))
 }
 
 func (r *Runtime) promise_withResolvers(call FunctionCall) Value {

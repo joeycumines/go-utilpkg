@@ -8,13 +8,14 @@ import (
 )
 
 type abortSignalLink struct {
-	source     weak.Pointer[abortSignalState]
-	dependent  weak.Pointer[abortSignalState]
-	retained   atomic.Pointer[abortSignalState]
-	cleanup    runtime.Cleanup
-	mu         sync.Mutex
-	active     atomic.Bool
-	cleanupSet bool
+	source         weak.Pointer[abortSignalState]
+	dependent      weak.Pointer[abortSignalState]
+	retained       atomic.Pointer[abortSignalState]
+	retainedSource *abortSignalState
+	cleanup        runtime.Cleanup
+	mu             sync.Mutex
+	active         atomic.Bool
+	cleanupSet     bool
 }
 
 type abortTimeoutRef struct {
@@ -86,6 +87,9 @@ func (a *Adapter) linkAbortSignal(source, dependent *abortSignalState) {
 		source:    weak.Make(source),
 		dependent: dependentWP,
 	}
+	if source.timeout != nil && !source.aborted {
+		link.retainedSource = source
+	}
 	link.active.Store(true)
 	source.dependentLinks = append(source.dependentLinks, link)
 	source.mu.Unlock()
@@ -139,6 +143,7 @@ func unlinkAbortSignal(link *abortSignalLink) {
 		runtime.KeepAlive(dependent)
 	}
 	retained := link.retained.Swap(nil) != nil
+	link.retainedSource = nil
 	if retained && source != nil {
 		adjustAbortDependentObservers(source, -1)
 	}

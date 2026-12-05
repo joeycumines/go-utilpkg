@@ -63,11 +63,14 @@ func (a *Adapter) emitWarningObject(warning *goja.Object) bool {
 	if outcome.exceptionHandled {
 		a.yieldMicrotasks()
 	}
+	if a.hostAborted() {
+		return false
+	}
 	if outcome.emitted {
 		return outcome.exceptionHandled
 	}
 	var name, message, codeText, detailText string
-	if exception := a.runtime.Try(func() {
+	if err := a.runHostOperation(func() error {
 		name = warning.Get("name").String()
 		message = warning.Get("message").String()
 		if code := warning.Get("code"); code != nil && !goja.IsUndefined(code) && !goja.IsNull(code) {
@@ -76,8 +79,9 @@ func (a *Adapter) emitWarningObject(warning *goja.Object) bool {
 		if detail := warning.Get("detail"); detail != nil && !goja.IsUndefined(detail) && !goja.IsNull(detail) {
 			detailText = detail.String()
 		}
-	}); exception != nil {
-		handled := a.handleHostCallbackError("process.emitWarning", exception, "uncaughtException")
+		return nil
+	}); err != nil {
+		handled := a.handleHostCallbackResult("process.emitWarning", err)
 		if handled {
 			a.yieldMicrotasks()
 		}
@@ -320,6 +324,9 @@ func (a *Adapter) deferRejectionCheck(handled []*goja.Promise) {
 }
 
 func (a *Adapter) flushUnhandledRejections() {
+	if a.hostAborted() {
+		return
+	}
 	for {
 		handled := a.takeHandledRejections()
 		if len(handled) == 0 {
@@ -363,10 +370,11 @@ func (a *Adapter) flushUnhandledRejections() {
 			continue
 		}
 		var unhandled goja.Value
-		if exception := a.runtime.Try(func() {
+		if err := a.runHostOperation(func() error {
 			unhandled = a.defaultUnhandledRejection(entry.reason)
-		}); exception != nil {
-			if a.handleHostCallbackError("process.unhandledRejection", exception, "unhandledRejection") {
+			return nil
+		}); err != nil {
+			if a.handleHostCallbackError("process.unhandledRejection", err, "unhandledRejection") {
 				a.yieldMicrotasks()
 			}
 			return

@@ -13,17 +13,24 @@ const timerListFactorySource = `
 	  TypeErrorConstructor, kRefed, kHasPrimitive, asyncId, triggerId,
 	  kAsyncContextFrame) => {
   "use strict";
-  const knownTimersById = { __proto__: null };
-  const timerListMap = { __proto__: null };
+  // Only this closure and the adapter own roots. User-visible handles never
+  // expose it. Native terminal cleanup can sever retention without executing
+  // JavaScript or visiting user-controlled timer links, accessors, or proxies.
+  const roots = {
+    __proto__: null,
+    knownTimersById: { __proto__: null },
+    timerListMap: { __proto__: null },
+    timerListQueue: null,
+    immediateHead: null,
+    immediateTail: null,
+    immediateOutstanding: null,
+    immediatePrevious: null,
+  };
   let timerListId = -9007199254740991;
   let timerListCount = 0;
   let nextAsyncId = 0;
   let nextExpiry = Infinity;
   let timeoutRefCount = 0;
-	  let immediateHead = null;
-	  let immediateTail = null;
-	  let immediateOutstanding = null;
-	  let immediatePrevious = null;
 	  let immediatePublished = false;
 
   function initAsyncResource(resource) {
@@ -112,7 +119,7 @@ const timerListFactorySource = `
     }
   }
 
-  const timerListQueue = new PriorityQueue(
+  roots.timerListQueue = new PriorityQueue(
     compareTimersLists,
     (list, position) => { list.priorityQueuePosition = position; },
   );
@@ -165,13 +172,13 @@ const timerListFactorySource = `
   function insert(item, msecs, start = nativeNow()) {
     msecs = mathTrunc(msecs);
     item._idleStart = start;
-    let list = timerListMap[msecs];
+    let list = roots.timerListMap[msecs];
     if (list === undefined) {
       const expiry = start + msecs;
       list = new TimersList(expiry, msecs);
-      timerListMap[msecs] = list;
+      roots.timerListMap[msecs] = list;
       timerListCount++;
-      timerListQueue.insert(list);
+      roots.timerListQueue.insert(list);
       if (nextExpiry > expiry) {
         nativeSchedule(msecs);
         nextExpiry = expiry;
@@ -203,7 +210,7 @@ const timerListFactorySource = `
   function destroyTimer(item, retiredAsyncId = item[asyncId]) {
     if (item._destroyed) return;
     item._destroyed = true;
-    if (item[kHasPrimitive]) delete knownTimersById[retiredAsyncId];
+    if (item[kHasPrimitive]) delete roots.knownTimersById[retiredAsyncId];
 	    if (item[kRefed]) decRefCountProcessing();
     nativeRetired(item);
   }
@@ -211,22 +218,25 @@ const timerListFactorySource = `
   function unenroll(item) {
     if (item._destroyed) return;
     item._destroyed = true;
-    if (item[kHasPrimitive]) delete knownTimersById[item[asyncId]];
-    void item[asyncId];
-    remove(item);
-    const refed = item[kRefed];
-    if (refed) {
-      const msecs = mathTrunc(item._idleTimeout);
-      const list = timerListMap[msecs];
-      if (list !== undefined && list._idleNext === list) {
-        timerListQueue.removeAt(list.priorityQueuePosition);
-        delete timerListMap[list.msecs];
-        timerListCount--;
+    try {
+      if (item[kHasPrimitive]) delete roots.knownTimersById[item[asyncId]];
+      void item[asyncId];
+      remove(item);
+      const refed = item[kRefed];
+      if (refed) {
+        const msecs = mathTrunc(item._idleTimeout);
+        const list = roots.timerListMap[msecs];
+        if (list !== undefined && list._idleNext === list) {
+          roots.timerListQueue.removeAt(list.priorityQueuePosition);
+          delete roots.timerListMap[list.msecs];
+          timerListCount--;
+        }
+        decRefCount();
       }
-      decRefCount();
+      item._idleTimeout = -1;
+    } finally {
+      nativeRetired(item);
     }
-    item._idleTimeout = -1;
-    nativeRetired(item);
   }
 
   function clearTimer(timer) {
@@ -236,7 +246,7 @@ const timerListFactorySource = `
       return;
     }
     if (typeof timer === "number" || typeof timer === "string") {
-      const instance = knownTimersById[timer];
+      const instance = roots.knownTimersById[timer];
       if (instance !== undefined) {
         instance._onTimeout = null;
         unenroll(instance);
@@ -284,7 +294,7 @@ const timerListFactorySource = `
     const id = this[asyncId];
     if (!this[kHasPrimitive]) {
       this[kHasPrimitive] = true;
-      knownTimersById[id] = this;
+      roots.knownTimersById[id] = this;
     }
     return id;
   };
@@ -311,9 +321,12 @@ const timerListFactorySource = `
     return handle;
   }
 
+  // These values match timerCallbackOutcome in the native callback boundary.
+  const timerCallbackContinue = 0;
+  const timerCallbackRetry = 1;
+  const timerCallbackStop = 2;
+
   function runTimerCallback(list, timer, start, retiredAsyncId) {
-    let thrown = false;
-    let thrownValue;
     try {
       const args = timer._timerArgs;
       if (args === undefined) timer._onTimeout();
@@ -323,9 +336,6 @@ const timerListFactorySource = `
         }
         apply(timer._onTimeout, timer, args);
       }
-    } catch (error) {
-      thrown = true;
-      thrownValue = error;
     } finally {
       if (timer._repeat && timer._idleTimeout !== -1) {
         timer._idleTimeout = timer._repeat;
@@ -334,7 +344,6 @@ const timerListFactorySource = `
         destroyTimer(timer, retiredAsyncId);
       }
     }
-    return [thrown, thrownValue];
   }
 
   function listOnTimeout(list, now) {
@@ -347,8 +356,8 @@ const timerListFactorySource = `
       if (diff < msecs) {
         list.expiry = mathMax(timer._idleStart + msecs, now + 1);
         list.id = timerListId++;
-        timerListQueue.percolateDown(1);
-        return true;
+        roots.timerListQueue.percolateDown(1);
+        return timerCallbackContinue;
       }
       if (ranAtLeastOneTimer) nativeRunCheckpoint();
       else ranAtLeastOneTimer = true;
@@ -361,28 +370,38 @@ const timerListFactorySource = `
       void timer[kAsyncContextFrame];
       void timer[triggerId];
       const start = timer._repeat ? nativeNow() : undefined;
-      if (!nativeRunTimer(list, timer, start, retiredAsyncId)) return false;
+      const outcome = nativeRunTimer(list, timer, start, retiredAsyncId);
+      if (outcome !== timerCallbackContinue) return outcome;
     }
-    if (timerListMap[msecs] === list) {
-      delete timerListMap[msecs];
+    if (roots.timerListMap[msecs] === list) {
+      delete roots.timerListMap[msecs];
       timerListCount--;
-      timerListQueue.shift();
+      roots.timerListQueue.shift();
     }
-    return true;
+    return timerCallbackContinue;
   }
 
   function processTimers(now) {
     nextExpiry = Infinity;
     let list;
     let ranAtLeastOneList = false;
-    while ((list = timerListQueue.peek()) != null) {
+    while ((list = roots.timerListQueue.peek()) != null) {
       if (list.expiry > now) {
         nextExpiry = list.expiry;
         return timeoutRefCount > 0 ? nextExpiry : -nextExpiry;
       }
       if (ranAtLeastOneList) nativeRunCheckpoint();
       else ranAtLeastOneList = true;
-      if (!listOnTimeout(list, now)) return 0;
+      const outcome = listOnTimeout(list, now);
+      if (outcome === timerCallbackStop) return 0;
+      // Node unwinds processTimers on a callback throw and retries it with
+      // the same time. Preserve the source list until that retry, including
+      // when the callback removed its last timer. Its empty-list transition
+      // must still precede the next list's checkpoint.
+      if (outcome === timerCallbackRetry) {
+        nextExpiry = Infinity;
+        ranAtLeastOneList = false;
+      }
     }
     return 0;
   }
@@ -420,22 +439,22 @@ const timerListFactorySource = `
         }
       }
     } finally {
-      timerListQueue.clear();
-      for (const msecs in timerListMap) delete timerListMap[msecs];
-      for (const id in knownTimersById) delete knownTimersById[id];
+      roots.timerListQueue.clear();
+      for (const msecs in roots.timerListMap) delete roots.timerListMap[msecs];
+      for (const id in roots.knownTimersById) delete roots.knownTimersById[id];
       timerListCount = 0;
       timeoutRefCount = 0;
       nextExpiry = Infinity;
-	      immediateHead = null;
-	      immediateTail = null;
-	      immediateOutstanding = null;
-	      immediatePrevious = null;
+	      roots.immediateHead = null;
+	      roots.immediateTail = null;
+	      roots.immediateOutstanding = null;
+	      roots.immediatePrevious = null;
 	      immediatePublished = false;
 	    }
   }
 
   function timerSnapshot() {
-    const list = timerListQueue.peek();
+    const list = roots.timerListQueue.peek();
     if (list === undefined) {
       return { timeoutRefCount, listCount: timerListCount, nextExpiry };
     }
@@ -457,8 +476,8 @@ const timerListFactorySource = `
 	  function removeImmediate(item) {
 	    if (item._idleNext) item._idleNext._idlePrev = item._idlePrev;
 	    if (item._idlePrev) item._idlePrev._idleNext = item._idleNext;
-	    if (item === immediateHead) immediateHead = item._idleNext;
-	    if (item === immediateTail) immediateTail = item._idlePrev;
+	    if (item === roots.immediateHead) roots.immediateHead = item._idleNext;
+	    if (item === roots.immediateTail) roots.immediateTail = item._idlePrev;
 	    item._idleNext = null;
 	    item._idlePrev = null;
 	  }
@@ -466,7 +485,7 @@ const timerListFactorySource = `
 	  function clearImmediate(immediate) {
 	    if (immediate === null || immediate === undefined ||
 	        !immediate._onImmediate || immediate._destroyed) return;
-	    const outstanding = immediate === immediateOutstanding;
+	    const outstanding = immediate === roots.immediateOutstanding;
 	    immediate._destroyed = true;
 	    const refed = immediate[kRefed];
 	    if (refed) nativeImmediateRef(immediate, false);
@@ -474,9 +493,9 @@ const timerListFactorySource = `
 	    void immediate[asyncId];
 	    immediate._onImmediate = null;
 	    removeImmediate(immediate);
-	    const resumedHead = outstanding && immediatePrevious === null;
+	    const resumedHead = outstanding && roots.immediatePrevious === null;
 	    if (outstanding && !resumedHead) {
-	      immediateOutstanding = immediatePrevious._idleNext;
+	      roots.immediateOutstanding = roots.immediatePrevious._idleNext;
 	    }
 	    nativeImmediateClear(immediate, resumedHead);
 	  }
@@ -511,33 +530,33 @@ const timerListFactorySource = `
 	    initAsyncResource(handle);
 	    handle.ref();
 	    nativeImmediateCounted(handle);
-	    if (immediateTail !== null) {
-      handle._idlePrev = immediateTail;
-      immediateTail._idleNext = handle;
+	    if (roots.immediateTail !== null) {
+      handle._idlePrev = roots.immediateTail;
+      roots.immediateTail._idleNext = handle;
     } else {
-      immediateHead = handle;
+      roots.immediateHead = handle;
     }
-    immediateTail = handle;
+    roots.immediateTail = handle;
     return handle;
   }
 
 	  function invokeImmediate(handle) {
 	    try {
-	      if (immediateOutstanding === null) {
-	        if (handle !== immediateHead) return [0, undefined];
-	        immediateOutstanding = handle;
-	        immediatePrevious = null;
+	      if (roots.immediateOutstanding === null) {
+	        if (handle !== roots.immediateHead) return [0, undefined];
+	        roots.immediateOutstanding = handle;
+	        roots.immediatePrevious = null;
 	        immediatePublished = false;
-	        immediateHead = null;
-	        immediateTail = null;
+	        roots.immediateHead = null;
+	        roots.immediateTail = null;
 	      }
-	      if (handle !== immediateOutstanding) return [0, undefined];
+	      if (handle !== roots.immediateOutstanding) return [0, undefined];
 	      if (handle._destroyed) {
-	        if (immediatePrevious === null) {
+	        if (roots.immediatePrevious === null) {
 	          throw new TypeErrorConstructor("Cannot read properties of undefined (reading '_idleNext')");
 	        }
-	        immediateOutstanding = immediatePrevious._idleNext;
-	        immediatePublished = immediateOutstanding !== null;
+	        roots.immediateOutstanding = roots.immediatePrevious._idleNext;
+	        immediatePublished = roots.immediateOutstanding !== null;
 	        return [4, undefined];
 	      }
 	      handle._destroyed = true;
@@ -546,10 +565,10 @@ const timerListFactorySource = `
 	      void handle[kAsyncContextFrame];
 	      void handle[asyncId];
 	      void handle[triggerId];
-	      immediatePrevious = handle;
+	      roots.immediatePrevious = handle;
 	    } catch (error) {
-	      if (!immediatePublished) immediateOutstanding = null;
-	      immediatePrevious = null;
+	      if (!immediatePublished) roots.immediateOutstanding = null;
+	      roots.immediatePrevious = null;
 	      return [2, error];
 	    }
 	    let thrown = false;
@@ -586,14 +605,14 @@ const timerListFactorySource = `
 	    const wasPublished = immediatePublished;
 	    try {
 	      handle._onImmediate = null;
-	      immediateOutstanding = handle._idleNext;
-	      immediatePublished = immediateOutstanding !== null;
+	      roots.immediateOutstanding = handle._idleNext;
+	      immediatePublished = roots.immediateOutstanding !== null;
 	    } catch (error) {
-	      if (!wasPublished) immediateOutstanding = null;
-	      immediatePrevious = null;
+	      if (!wasPublished) roots.immediateOutstanding = null;
+	      roots.immediatePrevious = null;
 	      return [2, error];
 	    }
-	    if (thrown) immediatePrevious = null;
+	    if (thrown) roots.immediatePrevious = null;
 	    return [thrown ? 3 : 1, thrownValue];
 	  }
 
@@ -607,7 +626,7 @@ const timerListFactorySource = `
 	    Timeout, Immediate, clearTimeout, clearInterval, clearImmediate,
 	    initializeTimeout, initializeImmediate, runTimerCallback, activateTimeout,
 	    processTimers, terminateTimers, timerSnapshot, invokeImmediate, coerceDelay,
-	    ensureImmediateCycle,
+	    ensureImmediateCycle, roots,
 	  ];
 })
 `

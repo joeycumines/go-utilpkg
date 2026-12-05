@@ -27,9 +27,12 @@ type abortSignalDispatch struct {
 	completed  bool
 }
 
-type abortSignalPanicState struct {
-	value    any
-	panicked bool
+type abortSignalDispatchState struct {
+	adapter        *Adapter
+	value          any
+	exitingAtStart bool
+	panicked       bool
+	processExit    bool
 }
 
 // TrackAbortSignal registers callback for signal abort and returns a cleanup
@@ -54,6 +57,7 @@ func (a *Adapter) TrackAbortSignal(signal goja.Value, callback func()) (cleanup 
 		return nil, false, false
 	}
 	cleanup, aborted = a.addAbortAlgorithm(state, callback)
+	runtime.KeepAlive(signal)
 	return cleanup, aborted, true
 }
 
@@ -208,31 +212,37 @@ func beginAbortSignal(state *abortSignalState, reason goja.Value) (*abortSignalD
 }
 
 func (a *Adapter) runAbortSignalDispatches(dispatches []*abortSignalDispatch) {
-	panicState := abortSignalPanicState{}
+	state := abortSignalDispatchState{adapter: a, exitingAtStart: a.exiting.Load()}
 	completed := false
 	defer func() {
 		for _, dispatch := range dispatches {
 			dispatch.abandon()
 		}
-		if !completed && panicState.panicked {
-			panic(panicState.value)
+		if !completed && state.panicked {
+			panic(state.value)
 		}
 	}()
 
 	for _, dispatch := range dispatches {
-		a.runAbortSignalDispatch(dispatch, &panicState)
+		if state.stopped() {
+			break
+		}
+		a.runAbortSignalDispatch(dispatch, &state)
 	}
 	completed = true
-	if panicState.panicked {
-		panic(panicState.value)
+	if state.panicked {
+		panic(state.value)
 	}
 }
 
-func (a *Adapter) runAbortSignalDispatch(dispatch *abortSignalDispatch, panicState *abortSignalPanicState) {
+func (a *Adapter) runAbortSignalDispatch(dispatch *abortSignalDispatch, state *abortSignalDispatchState) {
 	if dispatch == nil || dispatch.state == nil || dispatch.completed {
 		return
 	}
 	for index, algorithm := range dispatch.algorithms {
+		if state.stopped() {
+			return
+		}
 		dispatch.algorithms[index] = nil
 		if algorithm == nil || algorithm.removed.Swap(true) {
 			continue
@@ -241,16 +251,19 @@ func (a *Adapter) runAbortSignalDispatch(dispatch *abortSignalDispatch, panicSta
 		algorithm.callback = nil
 		algorithm.detachCleanup()
 		if callback != nil {
-			panicState.capture(invokeAbortSignalStep(callback))
+			state.invoke(callback)
 		}
 	}
 	dispatch.algorithms = nil
-	panicState.capture(invokeAbortSignalStep(func() {
+	if state.stopped() {
+		return
+	}
+	state.invoke(func() {
 		event := goeventloop.NewEvent("abort", goeventloop.EventInit{})
 		eventObj := a.wrapEvent(event).(*goja.Object)
 		_, eventState := a.eventStateArgument(eventObj)
 		a.dispatchJSEvent(dispatch.state.target, eventObj, eventState)
-	}))
+	})
 	// The abort event has been dispatched: the signal is aborted, the
 	// retention condition has ended, and the JS object must become
 	// collectible again (unless something else retains it). Release the
@@ -286,8 +299,25 @@ func (dispatch *abortSignalDispatch) abandon() {
 	dispatch.state = nil
 }
 
-func (state *abortSignalPanicState) capture(value any, panicked bool) {
-	if state != nil && panicked && !state.panicked {
+// An exit handler may abort a signal synchronously while exiting is already
+// set. Only a new exit transition, an own exit completion (including a nested
+// process.exit), or irreversible host abort stops the remaining dispatches.
+func (state *abortSignalDispatchState) stopped() bool {
+	return state.adapter.hostAborted() || state.processExit ||
+		(!state.exitingAtStart && state.adapter.exiting.Load())
+}
+
+func (state *abortSignalDispatchState) invoke(callback func()) {
+	value, panicked := invokeAbortSignalStep(callback)
+	if !panicked {
+		return
+	}
+	// Classify every completion even after retaining an earlier native panic.
+	// Do not clear the VM interrupt here: it must still unwind the caller.
+	if err, ok := value.(error); ok && state.adapter.ownProcessExit(err) {
+		state.processExit = true
+	}
+	if !state.panicked {
 		state.value = value
 		state.panicked = true
 	}

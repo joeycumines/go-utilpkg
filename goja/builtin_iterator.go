@@ -48,24 +48,22 @@ func (h *iteratorHelperObject) nextResult(_ Value) (Value, bool) {
 		return _undefined, false
 	}
 	h.state = iteratorHelperExecuting
+	completed := false
 	defer func() {
-		if x := recover(); x != nil {
-			h.state = iteratorHelperCompleted
-			if !isJsException(x) {
-				h.closeNative()
-			}
-			panic(x)
-		}
-		if h.state == iteratorHelperExecuting {
+		x := recover()
+		if x != nil {
 			h.state = iteratorHelperCompleted
 		}
+		finishNativeCleanup(x, completed, h.closeNative)
 	}()
 	value, ok := h.step()
 	if !ok {
 		h.state = iteratorHelperCompleted
+		completed = true
 		return _undefined, false
 	}
 	h.state = iteratorHelperSuspendedYield
+	completed = true
 	return value, true
 }
 
@@ -83,22 +81,21 @@ func (h *iteratorHelperObject) _return() Value {
 		return r.createIterResultObject(_undefined, true)
 	case iteratorHelperSuspendedStart:
 		h.state = iteratorHelperCompleted
-		if h.abort != nil {
-			h.abort()
-		} else {
-			h.underlying.returnIter()
-		}
-		return r.createIterResultObject(_undefined, true)
+	default:
+		h.state = iteratorHelperExecuting
 	}
-	h.state = iteratorHelperExecuting
+	completed := false
 	defer func() {
+		x := recover()
 		h.state = iteratorHelperCompleted
+		finishNativeCleanup(x, completed, h.closeNative)
 	}()
 	if h.abort != nil {
 		h.abort()
 	} else {
 		h.underlying.returnIter()
 	}
+	completed = true
 	return r.createIterResultObject(_undefined, true)
 }
 
@@ -207,24 +204,50 @@ func (ir *iteratorRecord) stepDone() bool {
 // If ex is not nil, any errors thrown while closing are ignored and ex is re-thrown, otherwise the first error
 // (if any) is thrown after all the iterators have been closed.
 func closeIterators(iters []*iteratorRecord, ex interface{}) {
+	if ex != nil && !isJsException(ex) {
+		panicAfterNativeCleanup(ex, func() { closeNativeIteratorRecords(iters) })
+	}
+	// A native stop may call runtime.Goexit: keep draining the remaining
+	// iterators while unwinding, and keep a native close panic primary.
+	remaining := iters
+	defer func() {
+		if len(remaining) != 0 {
+			closeNativeIteratorRecords(remaining)
+		}
+	}()
 	for i := len(iters) - 1; i >= 0; i-- {
 		if iter := iters[i]; iter != nil {
-			if ex != nil && !isJsException(ex) {
-				iter.closeNative()
-				continue
-			}
 			if closeEx := tryFunc(iter.returnIter); closeEx != nil {
 				if !isJsException(closeEx) {
-					iter.closeNative()
-					ex = closeEx
+					remaining = nil
+					panicAfterNativeCleanup(closeEx, func() { closeNativeIteratorRecords(iters[:i+1]) })
 				} else if ex == nil {
 					ex = closeEx
 				}
 			}
 		}
+		remaining = iters[:i]
 	}
 	if ex != nil {
 		panic(ex)
+	}
+}
+
+// Native-only cleanup continues through every owned resource when a source's
+// stop calls runtime.Goexit. Detach each record before invoking its stop.
+func closeNativeIteratorRecords(iters []*iteratorRecord) {
+	defer func() {
+		if len(iters) != 0 {
+			closeNativeIteratorRecords(iters)
+		}
+	}()
+	for len(iters) != 0 {
+		i := len(iters) - 1
+		iter := iters[i]
+		iters = iters[:i]
+		if iter != nil {
+			iter.closeNative()
+		}
 	}
 }
 
@@ -382,10 +405,10 @@ func (r *Runtime) iteratorProto_flatMap(call FunctionCall) Value {
 		iterated.returnIter()
 	}
 	h.nativeStop = func() {
+		defer iterated.closeNative()
 		if inner != nil {
 			inner.closeNative()
 		}
-		iterated.closeNative()
 	}
 	return h.val
 }
@@ -702,11 +725,7 @@ func (r *Runtime) iteratorZip(iters []*iteratorRecord, mode iteratorZipMode, pad
 		closeIterators(iters, nil)
 	}
 	h.nativeStop = func() {
-		for i := len(iters) - 1; i >= 0; i-- {
-			if iter := iters[i]; iter != nil {
-				iter.closeNative()
-			}
-		}
+		closeNativeIteratorRecords(iters)
 	}
 	return h.val
 }

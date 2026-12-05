@@ -1067,6 +1067,15 @@ func (vm *vm) popTryFrame() {
 }
 
 func (vm *vm) discardStacks(iterLen, refLen uint32) {
+	clear(vm.refStack[refLen:])
+	vm.refStack = vm.refStack[:refLen]
+	// A native stop may call runtime.Goexit. Each entry is detached before
+	// invoking it; finish the remaining discarded resources while unwinding.
+	defer func() {
+		if len(vm.iterStack) > int(iterLen) {
+			vm.discardStacks(iterLen, refLen)
+		}
+	}()
 	for len(vm.iterStack) > int(iterLen) {
 		i := len(vm.iterStack) - 1
 		item := vm.iterStack[i]
@@ -1081,16 +1090,17 @@ func (vm *vm) discardStacks(iterLen, refLen uint32) {
 			item.aiter.closeNative()
 		}
 	}
-	refTail := vm.refStack[refLen:]
-	for i := range refTail {
-		refTail[i] = nil
-	}
-	vm.refStack = vm.refStack[:refLen]
 }
 
 func (vm *vm) restoreStacks(iterLen, refLen uint32) (ex *Exception) {
-	// Restore other stacks
-	defer vm.discardStacks(iterLen, refLen)
+	// Restore other stacks. A native panic from a return callback must stay
+	// primary even if discarding the remaining iterators calls runtime.Goexit.
+	defer func() {
+		if x := recover(); x != nil {
+			panicAfterNativeCleanup(x, func() { vm.discardStacks(iterLen, refLen) })
+		}
+		vm.discardStacks(iterLen, refLen)
+	}()
 	for i := len(vm.iterStack) - 1; i >= int(iterLen); i-- {
 		if iter := vm.iterStack[i].iter; iter != nil {
 			ex1 := vm.try(func() {
@@ -1108,6 +1118,12 @@ func (vm *vm) restoreStacks(iterLen, refLen uint32) (ex *Exception) {
 
 func (vm *vm) handleThrow(arg interface{}) *Exception {
 	ex := vm.exceptionFromValue(arg)
+	nativePanic := ex == nil && asUncatchableException(arg) == nil
+	if nativePanic {
+		// Iterator cleanup must not replace an already captured native
+		// failure with a secondary stop's panic or runtime.Goexit.
+		defer func() { panic(arg) }()
+	}
 	for len(vm.tryStack) > 0 {
 		frameIdx := len(vm.tryStack) - 1
 		tf := &vm.tryStack[frameIdx]
@@ -1153,7 +1169,7 @@ func (vm *vm) handleThrow(arg interface{}) *Exception {
 			return nil
 		}
 	}
-	if ex == nil {
+	if ex == nil && !nativePanic {
 		panic(arg)
 	}
 	return ex
@@ -4056,6 +4072,10 @@ func (numargs call) exec(vm *vm) {
 }
 
 func (vm *vm) clearStack() {
+	if vm.sp > len(vm.stack) {
+		vm.sp = len(vm.stack)
+		return
+	}
 	sp := vm.sp
 	stackTail := vm.stack[sp:]
 	for i := range stackTail {

@@ -37,6 +37,7 @@ N.B. This is just a subset.
 - **No hard-coding** values or creating solutions that only work for specific test inputs
 - **Zero tolerance** for test failures - fix them properly rather than working around
 - Write **high-quality, principled implementations** following best practices
+- **Keep defensive guards intentional and contract-aligned**. Enforce safety/resource bounds at untrusted boundaries, but avoid silent fallbacks or arbitrary local caps. Before adding a guard (including from review feedback), check the declared contract/upstream reference and sibling paths; if the bound is genuinely needed, apply it consistently or surface the contract gap.
 - All new features require **new tests** for verification
 - **Do not use testify packages**. Only use the built-in `testing` package.
 - Follow the applicable decisions in `docs/adr/`, including the repository logging contract.

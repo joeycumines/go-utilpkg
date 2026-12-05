@@ -154,6 +154,9 @@ func (a *Adapter) newProcessEmitterCore() (*processEmitterCore, error) {
 // EventEmitter operations in Node.js v26.5.0 lib/events.js. Keeping the core in
 // JavaScript preserves native property-key coercion, Proxy trap order, and
 // user-visible _events state without maintaining a second listener registry.
+// Keep Node v26.5.0's direct property calls distinct from its captured
+// primordials. Listener arrays and functions are observable: replacing their
+// push/pop/shift/bind/call operations changes the declared Node profile.
 const processEmitterFactorySource = `
 ((validateListener, formatUnhandled, makeMaxListenerWarning, emitMaxListenerWarning,
   ReflectApply,

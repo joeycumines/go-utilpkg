@@ -105,6 +105,42 @@ type rangeError string
 type referenceError string
 type syntaxError string
 
+// nodeValueDescription renders a value the way Node.js v26 describes it in
+// TypeError messages, e.g. `number 42 is not a function` or
+// `object null is not a function`. Goja's builtin TypeErrors use this so its
+// messages match the ones Node users (and the goja-eventloop adapter's
+// oracle fixtures) expect.
+func nodeValueDescription(v Value) string {
+	switch v := v.(type) {
+	case nil, valueUndefined, valueUnresolved, memberUnresolved:
+		return "undefined"
+	case valueNull:
+		return "object null"
+	case valueInt:
+		return "number " + v.String()
+	case valueFloat:
+		return "number " + v.String()
+	case valueBool:
+		return "boolean " + v.String()
+	case *valueBigInt:
+		return "bigint"
+	case String:
+		return "string \"" + v.String() + "\""
+	case *Symbol:
+		return "symbol"
+	case *Object:
+		return "object"
+	default:
+		return v.String()
+	}
+}
+
+// nodeNotAFunctionTypeError builds the TypeError Node.js v26 throws when a
+// value is called as a function: `<description> is not a function`.
+func (r *Runtime) nodeNotAFunctionTypeError(v Value) *Object {
+	return r.NewTypeError("%s is not a function", nodeValueDescription(v))
+}
+
 type valueInt int64
 type valueFloat float64
 type valueBool bool

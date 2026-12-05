@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	goeventloop "github.com/joeycumines/go-eventloop"
 	"github.com/joeycumines/goja"
@@ -38,6 +39,9 @@ type Adapter struct { //nolint:govet // betteralign:ignore
 	immediatesMu      sync.Mutex   // protects immediates and immediate queue state
 	processMu         sync.Mutex   // protects process rejection state
 	bridgesMu         sync.Mutex   // protects pendingBridges
+	hostAbortMu       sync.Mutex   // serializes abort requests and retirement
+	hostAbort         atomic.Pointer[adapterAbort]
+	hostRetired       bool // protected by hostAbortMu
 
 	js                       *goeventloop.JS
 	runtime                  *goja.Runtime
@@ -62,7 +66,7 @@ type Adapter struct { //nolint:govet // betteralign:ignore
 	immediates               map[uint64]*adapterImmediate
 	pendingRejections        map[*goja.Promise]goja.Value
 	pendingRejectionOrder    []*goja.Promise
-	pendingBridges           map[*trackedBridge]struct{}
+	pendingBridges           map[weak.Pointer[trackedBridge]]struct{}
 	reportedRejectionSet     *goja.Object
 	rejectionIDStore         *goja.Object
 	rejectionWarningStore    *goja.Object
@@ -103,6 +107,7 @@ type Adapter struct { //nolint:govet // betteralign:ignore
 	timerActivator           goja.Callable
 	timerProcessor           goja.Callable
 	timerTerminator          goja.Callable
+	timerRoots               *goja.Object // private own-data roots; never exposed to JavaScript
 	timerSnapshot            goja.Callable
 	immediateInvoker         goja.Callable
 	immediateCycleEnsurer    goja.Callable
@@ -220,8 +225,12 @@ type timerDelayCoercion struct {
 
 type promiseJobErrorReporter func(error)
 
+// processExitSignal is the interruption value process.exit publishes. adapter
+// identifies the publisher, so a completion forwarded from another adapter is
+// never mistaken for this adapter's exit request.
 type processExitSignal struct {
-	code int
+	adapter *Adapter
+	code    int
 }
 
 func (s processExitSignal) Error() string {
@@ -469,7 +478,7 @@ func New(loop *goeventloop.Loop, runtime *goja.Runtime, jsOptions ...goeventloop
 		timerClockOrigin:  time.Now(),
 		immediates:        make(map[uint64]*adapterImmediate),
 		pendingRejections: make(map[*goja.Promise]goja.Value),
-		pendingBridges:    make(map[*trackedBridge]struct{}),
+		pendingBridges:    make(map[weak.Pointer[trackedBridge]]struct{}),
 		consoleOutput:     os.Stderr, // Default to stderr like browsers/Node.js
 	}
 	if err := claimAdapter(adapter, gojaSafeOptions); err != nil {
@@ -600,8 +609,7 @@ func (a *Adapter) hiddenState(store *goja.Object, key *goja.Object) goja.Value {
 }
 
 func (a *Adapter) reportPromiseJobError(err error) {
-	err = wrapRuntimeExceptionError("report promise job", err)
-	if _, ok := processExitCode(err); ok {
+	if terminal, report := a.handleRuntimeControl(err); terminal && !report {
 		return
 	}
 	reportPromiseJobError(a.loop, err)

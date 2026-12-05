@@ -425,3 +425,177 @@ func TestPromiseSettlerInvalidAndNilCallback(t *testing.T) {
 	}()
 	zero.Resolve(nil)
 }
+
+func TestPromiseBridgePanicCrossRuntimeObjectRejectsPromise(t *testing.T) {
+	loop, owner, adapter := newBoundOwnershipAdapter(t, goeventloop.WithAutoExit(true))
+	foreign := goja.New()
+	foreignObj := foreign.NewObject()
+	value, settler := adapter.NewPromise()
+	promise := nativeBridgePromise(t, value)
+	handleBridgeRejection(t, owner, value)
+
+	if err := settler.Resolve(func(*goja.Runtime) any {
+		panic(foreignObj)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runBridgeLoop(t, loop)
+	if promise.State() != goja.PromiseStateRejected {
+		t.Fatalf("promise state = %v, want rejected", promise.State())
+	}
+	if promise.Result() == nil || !strings.Contains(promise.Result().String(), "TypeError") {
+		t.Fatalf("promise rejection reason = %v, want TypeError", promise.Result())
+	}
+}
+
+func runLoggedBridgeLoopUntilBarrier(t *testing.T, loop *goeventloop.Loop, adapter *Adapter) {
+	t.Helper()
+	barrier := make(chan struct{})
+	if err := adapter.Submit(func(*goja.Runtime) {
+		close(barrier)
+	}); err != nil {
+		t.Fatalf("submit barrier: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- loop.Run(ctx) }()
+	select {
+	case <-barrier:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for barrier")
+	}
+	if err := loop.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if err := <-runDone; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
+func TestPromiseBridgeInterruptedWithExceptionCauseReportsError(t *testing.T) {
+	loop, records := newAdapterDiagnosticLoggedLoop(t)
+	owner := goja.New()
+	adapter, err := New(loop, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Bind(); err != nil {
+		t.Fatal(err)
+	}
+	value, settler := adapter.NewPromise()
+	promise := nativeBridgePromise(t, value)
+	handleBridgeRejection(t, owner, value)
+
+	// Interrupt with a *goja.Exception cause so (*InterruptedError).Unwrap() returns *goja.Exception.
+	var cause *goja.Exception
+	if _, err := owner.RunString(`throw new Error("interrupt cause")`); err != nil {
+		var ok bool
+		if cause, ok = err.(*goja.Exception); !ok {
+			t.Fatalf("expected *goja.Exception, got %T", err)
+		}
+	}
+	thenable, err := owner.RunString(`({ then() {} })`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settler.Resolve(func(rt *goja.Runtime) any {
+		rt.Interrupt(cause)
+		return thenable
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runLoggedBridgeLoopUntilBarrier(t, loop, adapter)
+	select {
+	case record := <-records:
+		var interrupted *goja.InterruptedError
+		if !errors.As(record.err, &interrupted) || interrupted.Value() != cause {
+			t.Fatal("diagnostic replaced the ordinary VM interruption with its exception cause")
+		}
+	default:
+		t.Fatal("InterruptedError with *goja.Exception cause was swallowed instead of reported")
+	}
+	if promise.State() != goja.PromiseStatePending {
+		t.Fatalf("promise state = %v, want pending (interrupted before settlement)", promise.State())
+	}
+}
+
+func TestPromiseBridgePostSettlementExceptionReported(t *testing.T) {
+	loop, records := newAdapterDiagnosticLoggedLoop(t)
+	owner := goja.New()
+	adapter, err := New(loop, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Bind(); err != nil {
+		t.Fatal(err)
+	}
+	value, settler := adapter.NewPromise()
+	promise := nativeBridgePromise(t, value)
+
+	// Install a rejection tracker that throws a catchable JS *goja.Exception AFTER
+	// the promise has already transitioned to rejected.
+	adapter.runtime.SetPromiseRejectionTracker(func(p *goja.Promise, op goja.PromiseRejectionOperation) {
+		panic(owner.NewTypeError("post-settlement tracker boom"))
+	})
+	if err := settler.Reject(func(*goja.Runtime) any { return "rejected-reason" }); err != nil {
+		t.Fatal(err)
+	}
+	runLoggedBridgeLoopUntilBarrier(t, loop, adapter)
+	if promise.State() != goja.PromiseStateRejected {
+		t.Fatalf("promise state = %v, want rejected", promise.State())
+	}
+	select {
+	case <-records:
+	default:
+		t.Fatal("post-settlement *goja.Exception was silently dropped instead of reported")
+	}
+}
+
+func TestPromiseBridgeGoexitInResolveSurvivesLoop(t *testing.T) {
+	loop, records := newAdapterDiagnosticLoggedLoop(t)
+	owner := goja.New()
+	adapter, err := New(loop, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Bind(); err != nil {
+		t.Fatal(err)
+	}
+	value, settler := adapter.NewPromise()
+	promise := nativeBridgePromise(t, value)
+	handleBridgeRejection(t, owner, value)
+
+	thenable := owner.NewObject()
+	if err := thenable.DefineAccessorProperty("then", owner.ToValue(func(goja.FunctionCall) goja.Value {
+		runtime.Goexit()
+		return goja.Undefined()
+	}), nil, goja.FLAG_TRUE, goja.FLAG_TRUE); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := settler.Resolve(func(*goja.Runtime) any {
+		return thenable
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterRan := false
+	if err := adapter.Submit(func(*goja.Runtime) {
+		afterRan = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runLoggedBridgeLoopUntilBarrier(t, loop, adapter)
+	if !afterRan {
+		t.Fatal("loop did not survive runtime.Goexit inside resolve")
+	}
+	logged := false
+	select {
+	case <-records:
+		logged = true
+	default:
+	}
+	if !logged && promise.State() != goja.PromiseStateRejected {
+		t.Fatal("Goexit during resolve was neither reported nor rejected")
+	}
+}
