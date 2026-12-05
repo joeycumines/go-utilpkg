@@ -56,6 +56,10 @@ test.race: ## Run all Go module tests with the race detector.
 test.race.%: ## Run a Go module's tests with the race detector.
 	$(MAKE) test.$* GO_TEST_FLAGS="$(strip $(GO_TEST_FLAGS) -race)"
 
+.PHONY: test.run-on-platform
+test.run-on-platform: ## Verify platform-runner archives, arguments, and cleanup with isolated transports.
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(PROJECT_ROOT)/hack/run_on_platform_test.py" -v
+
 ##@ goja-eventloop oracle targets
 
 GOJA_EVENTLOOP_ORACLE_MANIFEST ?= $(PROJECT_ROOT)/goja-eventloop/testdata/oracle/surface.json

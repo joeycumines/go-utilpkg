@@ -14,10 +14,9 @@
 #   GO_IMAGE        Container image (default: golang:<go.work go version>).
 #   GO_MOD_VOLUME   Docker volume caching /go/pkg/mod (default: gomodcache).
 #
-# The archive is built exactly like run-on-windows.sh: COPYFILE_DISABLE=1 and
-# --no-mac-metadata stop macOS tar from emitting AppleDouble "._*" files, which
-# the go tool would otherwise read as fuzz corpus entries and source files.
-# The container refuses to run if any such file arrives anyway.
+# The shared archive producer checks the complete snapshot before Docker starts.
+# It disables macOS metadata, and the container rejects AppleDouble "._*" files
+# that would otherwise be read as fuzz corpus entries and source files.
 # ==============================================================================
 
 set -eu
@@ -36,10 +35,12 @@ fi
 GO_IMAGE=${GO_IMAGE:-golang:$GO_VERSION}
 GO_MOD_VOLUME=${GO_MOD_VOLUME:-gomodcache}
 
-TAR_CREATE_FLAGS="--null -T - -c -f -"
-case "$(uname -s)" in
-  Darwin) TAR_CREATE_FLAGS="--no-mac-metadata $TAR_CREATE_FLAGS" ;;
-esac
+ARCHIVE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/go-utilpkg-linux.XXXXXX")
+ARCHIVE_DIR=$(cd "$ARCHIVE_DIR" && pwd -P)
+trap 'rm -rf "$ARCHIVE_DIR"' 0
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Arguments reach the container as positional parameters, never re-parsed.
 CONTAINER_SCRIPT='
@@ -57,9 +58,6 @@ exec "$@"
 
 echo ">>> Running in $GO_IMAGE: $*" >&2
 
-(cd "$REPO_ROOT" &&
-  git ls-files -c -o --exclude-standard -z |
-  perl -0ne 'print if -e' |
-  COPYFILE_DISABLE=1 tar $TAR_CREATE_FLAGS) |
-  docker run --rm -i -v "$GO_MOD_VOLUME:/go/pkg/mod" "$GO_IMAGE" \
-    sh -c "$CONTAINER_SCRIPT" run-on-linux "$@"
+sh "$REPO_ROOT/hack/archive-worktree.sh" "$REPO_ROOT" "$ARCHIVE_DIR/source.tar"
+docker run --rm -i -v "$GO_MOD_VOLUME:/go/pkg/mod" "$GO_IMAGE" \
+  sh -c "$CONTAINER_SCRIPT" run-on-linux "$@" < "$ARCHIVE_DIR/source.tar"

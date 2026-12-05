@@ -52,7 +52,7 @@ func (h *iteratorHelperObject) nextResult(_ Value) (Value, bool) {
 		if x := recover(); x != nil {
 			h.state = iteratorHelperCompleted
 			if !isJsException(x) {
-				h.closeNative()
+				panicAfterNativeCleanup(x, h.closeNative)
 			}
 			panic(x)
 		}
@@ -207,16 +207,14 @@ func (ir *iteratorRecord) stepDone() bool {
 // If ex is not nil, any errors thrown while closing are ignored and ex is re-thrown, otherwise the first error
 // (if any) is thrown after all the iterators have been closed.
 func closeIterators(iters []*iteratorRecord, ex interface{}) {
+	if ex != nil && !isJsException(ex) {
+		panicAfterNativeCleanup(ex, func() { closeNativeIteratorRecords(iters) })
+	}
 	for i := len(iters) - 1; i >= 0; i-- {
 		if iter := iters[i]; iter != nil {
-			if ex != nil && !isJsException(ex) {
-				iter.closeNative()
-				continue
-			}
 			if closeEx := tryFunc(iter.returnIter); closeEx != nil {
 				if !isJsException(closeEx) {
-					iter.closeNative()
-					ex = closeEx
+					closeIterators(iters[:i+1], closeEx)
 				} else if ex == nil {
 					ex = closeEx
 				}
@@ -225,6 +223,24 @@ func closeIterators(iters []*iteratorRecord, ex interface{}) {
 	}
 	if ex != nil {
 		panic(ex)
+	}
+}
+
+// Native-only cleanup continues through every owned resource when a source's
+// stop calls runtime.Goexit. Detach each record before invoking its stop.
+func closeNativeIteratorRecords(iters []*iteratorRecord) {
+	defer func() {
+		if len(iters) != 0 {
+			closeNativeIteratorRecords(iters)
+		}
+	}()
+	for len(iters) != 0 {
+		i := len(iters) - 1
+		iter := iters[i]
+		iters = iters[:i]
+		if iter != nil {
+			iter.closeNative()
+		}
 	}
 }
 
@@ -382,10 +398,10 @@ func (r *Runtime) iteratorProto_flatMap(call FunctionCall) Value {
 		iterated.returnIter()
 	}
 	h.nativeStop = func() {
+		defer iterated.closeNative()
 		if inner != nil {
 			inner.closeNative()
 		}
-		iterated.closeNative()
 	}
 	return h.val
 }
@@ -702,11 +718,7 @@ func (r *Runtime) iteratorZip(iters []*iteratorRecord, mode iteratorZipMode, pad
 		closeIterators(iters, nil)
 	}
 	h.nativeStop = func() {
-		for i := len(iters) - 1; i >= 0; i-- {
-			if iter := iters[i]; iter != nil {
-				iter.closeNative()
-			}
-		}
+		closeNativeIteratorRecords(iters)
 	}
 	return h.val
 }

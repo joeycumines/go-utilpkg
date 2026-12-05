@@ -104,9 +104,7 @@ func (a *Adapter) terminateCleanup() {
 // terminateJavaScript is the observing phase. A false result means the timer
 // terminator did not complete; its private roots still need native retirement.
 func (a *Adapter) terminateJavaScript() bool {
-	for _, state := range a.takeDelayStates() {
-		a.settleClaimedDelay(state, false, goja.Undefined())
-	}
+	a.settleTerminalDelays()
 	if a.timerTerminator == nil || a.hostAborted() {
 		return false
 	}
@@ -148,7 +146,8 @@ func (a *Adapter) finalizeTerminalCleanup(timersCleared bool) {
 	// complete gate/VM publication before native disposal, then seal further
 	// abort requests. All remaining operations avoid user property access and
 	// JavaScript execution, including if the terminator skipped its finally.
-	if a.retireHostJavaScript() || !timersCleared {
+	aborted := a.retireHostJavaScript()
+	if aborted || !timersCleared {
 		a.retireTimerRoots()
 	}
 	a.retireTimerBackendCarrier()
@@ -205,7 +204,16 @@ func (a *Adapter) finalizeTerminalCleanup(timersCleared bool) {
 		return true
 	})
 
-	// Release passive state before invoking native settlement observers. The
-	// runtime is retired even while an observer completes its native work.
-	a.sweepTrackedBridges()
+	// Release passive state before invoking native cleanup and settlement
+	// observers. A Go iterator's stop may call runtime.Goexit, so register
+	// Promise disposal before entering the runtime-owner cleanup boundary.
+	defer a.sweepTrackedBridges()
+	if aborted {
+		// The retirement fence above joins Abort's permanent VM publication.
+		// RunPromiseJob therefore rejects this empty native job before invoking
+		// it and runs Goja's native abort cleanup on this terminal owner. Even
+		// an idle runtime with no timers or tracked results must cross that
+		// boundary to stop its suspended Go iterators before Done closes.
+		a.handleHostCallbackResult("abort.finalize", a.runtime.RunPromiseJob(func() {}))
+	}
 }

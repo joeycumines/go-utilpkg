@@ -66,7 +66,7 @@ const requiredSurfaceCount = 286
 
 const requiredSurfaceCatalogSHA256 = "565ab99e54b0668f1219ff94d2eca6e1f49671af083e4b7d7881b1aef672e558"
 
-const requiredManifestContractSHA256 = "c09de8d9e8680325ca578ed43ae4ebbdfaa516b4f14a1ad635afef7b6ebae586"
+const requiredManifestContractSHA256 = "318ec947bcab5a3fe85edaccf9e468be0246115901d5e3489da1c57efc2314ee"
 
 // LoadManifest reads, authenticates, and validates a complete oracle manifest.
 func LoadManifest(path string) (*LoadedManifest, error) {

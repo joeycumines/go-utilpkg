@@ -321,9 +321,12 @@ const timerListFactorySource = `
     return handle;
   }
 
+  // These values match timerCallbackOutcome in the native callback boundary.
+  const timerCallbackContinue = 0;
+  const timerCallbackRetry = 1;
+  const timerCallbackStop = 2;
+
   function runTimerCallback(list, timer, start, retiredAsyncId) {
-    let thrown = false;
-    let thrownValue;
     try {
       const args = timer._timerArgs;
       if (args === undefined) timer._onTimeout();
@@ -333,9 +336,6 @@ const timerListFactorySource = `
         }
         apply(timer._onTimeout, timer, args);
       }
-    } catch (error) {
-      thrown = true;
-      thrownValue = error;
     } finally {
       if (timer._repeat && timer._idleTimeout !== -1) {
         timer._idleTimeout = timer._repeat;
@@ -344,7 +344,6 @@ const timerListFactorySource = `
         destroyTimer(timer, retiredAsyncId);
       }
     }
-    return [thrown, thrownValue];
   }
 
   function listOnTimeout(list, now) {
@@ -358,7 +357,7 @@ const timerListFactorySource = `
         list.expiry = mathMax(timer._idleStart + msecs, now + 1);
         list.id = timerListId++;
         roots.timerListQueue.percolateDown(1);
-        return true;
+        return timerCallbackContinue;
       }
       if (ranAtLeastOneTimer) nativeRunCheckpoint();
       else ranAtLeastOneTimer = true;
@@ -371,14 +370,15 @@ const timerListFactorySource = `
       void timer[kAsyncContextFrame];
       void timer[triggerId];
       const start = timer._repeat ? nativeNow() : undefined;
-      if (!nativeRunTimer(list, timer, start, retiredAsyncId)) return false;
+      const outcome = nativeRunTimer(list, timer, start, retiredAsyncId);
+      if (outcome !== timerCallbackContinue) return outcome;
     }
     if (roots.timerListMap[msecs] === list) {
       delete roots.timerListMap[msecs];
       timerListCount--;
       roots.timerListQueue.shift();
     }
-    return true;
+    return timerCallbackContinue;
   }
 
   function processTimers(now) {
@@ -392,7 +392,16 @@ const timerListFactorySource = `
       }
       if (ranAtLeastOneList) nativeRunCheckpoint();
       else ranAtLeastOneList = true;
-      if (!listOnTimeout(list, now)) return 0;
+      const outcome = listOnTimeout(list, now);
+      if (outcome === timerCallbackStop) return 0;
+      // Node unwinds processTimers on a callback throw and retries it with
+      // the same time. Preserve the source list until that retry, including
+      // when the callback removed its last timer. Its empty-list transition
+      // must still precede the next list's checkpoint.
+      if (outcome === timerCallbackRetry) {
+        nextExpiry = Infinity;
+        ranAtLeastOneList = false;
+      }
     }
     return 0;
   }

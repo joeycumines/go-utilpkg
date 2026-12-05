@@ -71,6 +71,10 @@ jobs:
         shell: bash
         run: ${{ env.make_command }} all
 
+      - name: Test platform archive runners
+        if: ${{ runner.os != 'Windows' && !cancelled() }}
+        run: ${{ env.make_command }} test.run-on-platform
+
       # Tests goja-eventloop against its declared (published) module graph.
       # Main only: a pull request may change goja and goja-eventloop together,
       # and goja changes are published from main (grit) before pins advance.

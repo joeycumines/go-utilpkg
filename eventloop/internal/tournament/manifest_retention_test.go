@@ -307,7 +307,7 @@ func TestTournamentWorkspaceEntriesRemainRegistered(t *testing.T) {
 func workspaceUseDirectories(workspace string) map[string]struct{} {
 	uses := make(map[string]struct{})
 	block := false
-	for _, line := range strings.Split(workspace, "\n") {
+	for line := range strings.SplitSeq(workspace, "\n") {
 		if block {
 			switch token := workspaceToken(line); token {
 			case ")":

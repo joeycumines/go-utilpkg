@@ -3,12 +3,109 @@ package gojaeventloop
 import (
 	"context"
 	"errors"
+	"math"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	goeventloop "github.com/joeycumines/go-eventloop"
 	"github.com/joeycumines/goja"
 )
+
+// Node's RunTimers converts an expiry to int64 after JavaScript timer
+// selection. That conversion can create another carrier: zero only unrefs it,
+// while a nonzero expiry replaces its deadline, even with a later one.
+func TestTimerBackendExpiryConversionReentry(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		expiry    string
+		wantDelay time.Duration
+		wantRefed bool
+		wantRearm bool
+	}{
+		{name: "nan", expiry: "NaN", wantDelay: time.Hour},
+		{name: "undefined", expiry: "undefined", wantDelay: time.Hour},
+		{name: "null", expiry: "null", wantDelay: time.Hour},
+		{name: "zero", expiry: "0", wantDelay: time.Hour},
+		{name: "positive_fraction", expiry: "0.5", wantDelay: time.Hour},
+		{name: "negative_fraction", expiry: "-0.5", wantDelay: time.Hour},
+		{name: "earlier", expiry: "1.9", wantDelay: time.Millisecond, wantRefed: true, wantRearm: true},
+		{name: "later", expiry: "1e12", wantDelay: 1e12 * time.Millisecond, wantRefed: true, wantRearm: true},
+		{name: "later_unrefed", expiry: "-1e12", wantDelay: 1e12 * time.Millisecond, wantRearm: true},
+		{name: "positive_infinity", expiry: "Infinity", wantDelay: math.MaxInt64, wantRefed: true, wantRearm: true},
+		{name: "negative_infinity", expiry: "-Infinity", wantDelay: math.MaxInt64, wantRearm: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, loop, vm, adapter := newAutoExitAdapter(t)
+			var scheduled []goeventloop.TimerID
+			adapter.timerBackendHooks = &timerBackendTestHooks{
+				performanceNow: func() float64 { return 0 },
+				scheduleControlTimer: func(delay time.Duration, refed bool, fn func()) (goeventloop.TimerID, error) {
+					var id goeventloop.TimerID
+					var err error
+					if refed {
+						id, err = loop.ScheduleControlTimer(delay, fn)
+					} else {
+						id, err = loop.ScheduleControlTimerUnrefed(delay, fn)
+					}
+					scheduled = append(scheduled, id)
+					return id, err
+				},
+			}
+			if _, err := vm.RunString(`
+				const timer = setTimeout(function() {}, 3600000);
+				globalThis.expiryCoercions = 0;
+				timer._idlePrev.expiry = {
+					[Symbol.toPrimitive]() {
+						if (++expiryCoercions !== 2) return 1e12;
+						clearTimeout(timer);
+						setTimeout(function() {}, 3600000);
+						return ` + test.expiry + `;
+					}
+				};
+			`); err != nil {
+				t.Fatal(err)
+			}
+			// Drive one wake under exclusive ownership without waiting an hour.
+			// A real wake has already left the native timer queue when it runs.
+			original := adapter.timerBackendWake
+			if err := loop.CancelTimer(original.id); err != nil {
+				t.Fatal(err)
+			}
+			before := time.Now()
+			adapter.runTimerBackendWake(original)
+			after := time.Now()
+			if got := vm.Get("expiryCoercions").ToInteger(); got != 3 {
+				t.Fatalf("expiry conversions = %d, want selection, native conversion, and insertion", got)
+			}
+			current := adapter.timerBackendWake
+			if current == nil {
+				t.Fatal("native expiry conversion discarded the reentrant timer")
+			}
+			wantSchedules := 2
+			if test.wantRearm {
+				wantSchedules++
+			}
+			if len(scheduled) != wantSchedules || current.id != scheduled[len(scheduled)-1] {
+				t.Fatalf("carrier schedules = %v, current = %d; want %d schedules with the last current", scheduled, current.id, wantSchedules)
+			}
+			if current.deadline.Before(before.Add(test.wantDelay)) || current.deadline.After(after.Add(test.wantDelay)) {
+				t.Errorf("carrier deadline = %v, want between %v and %v", current.deadline, before.Add(test.wantDelay), after.Add(test.wantDelay))
+			}
+			if current.refed != test.wantRefed || adapter.timeoutBackendRefed != test.wantRefed || loop.Alive() != test.wantRefed {
+				t.Errorf("carrier references = %t/%t/%t, want %t", current.refed, adapter.timeoutBackendRefed, loop.Alive(), test.wantRefed)
+			}
+			if test.wantRearm {
+				if err := loop.CancelTimer(scheduled[1]); !errors.Is(err, goeventloop.ErrTimerNotFound) {
+					t.Errorf("replaced carrier cancellation = %v, want ErrTimerNotFound", err)
+				}
+			}
+			if err := loop.CancelTimer(current.id); err != nil {
+				t.Errorf("current carrier is not scheduled: %v", err)
+			}
+		})
+	}
+}
 
 // A refed TimersList can return its user-defined expiry object from the
 // JavaScript timer processor. The comparison coerces it once in JavaScript;

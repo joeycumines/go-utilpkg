@@ -87,8 +87,9 @@ func timerBackendDuration(msecs float64) time.Duration {
 	return time.Duration(math.Trunc(msecs)) * time.Millisecond
 }
 
-// setTimerBackendRef mirrors binding.toggleTimerRef. JavaScript owns the signed
-// Int32 reference count and calls this method only on its zero transitions.
+// setTimerBackendRef mirrors the native handle's reference bit. JavaScript
+// toggles it on reference-count zero transitions; a completed timer pass sets
+// it from the sign of the returned expiry.
 func (a *Adapter) setTimerBackendRef(refed bool) {
 	if a == nil {
 		return
@@ -153,10 +154,10 @@ func (a *Adapter) reserveTimerBackend(delay time.Duration) timerBackendReservati
 	if a.exiting.Load() {
 		return timerBackendReservation{}
 	}
+	// JavaScript timer lists select the deadline. Each native scheduling
+	// request replaces the carrier, even when reentrant expiry conversion
+	// has installed an earlier wake in the meantime.
 	predecessor := a.timerBackendWake
-	if predecessor != nil && !deadline.Before(predecessor.deadline) {
-		return timerBackendReservation{}
-	}
 	wake := newTimerBackendWake(deadline, a.timeoutBackendRefed)
 	a.timerBackendWake = wake
 	return timerBackendReservation{wake: wake, predecessor: predecessor}
@@ -312,9 +313,9 @@ func (a *Adapter) runTimerBackendWake(wake *timerBackendWake) {
 	// loop. Preserve that boundary: ordinary conversion failures retain the
 	// native callback-panic contract, while uncatchable VM completions follow
 	// the same host control policy as the timer processor itself.
-	var expiry float64
+	var expiry int64
 	if err := a.runHostOperation(func() error {
-		expiry = result.ToFloat()
+		expiry = result.ToInteger()
 		return nil
 	}); err != nil {
 		if !runtimeUncatchableCompletion(err) {
@@ -323,17 +324,14 @@ func (a *Adapter) runTimerBackendWake(wake *timerBackendWake) {
 		a.handleHostCallbackResult("timer.backend", err)
 		return
 	}
-	if expiry == 0 || math.IsNaN(expiry) {
-		a.retireTimerBackendCarrier()
-	} else {
-		a.timersMu.Lock()
-		a.timeoutBackendRefed = expiry > 0
-		current := a.timerBackendWake
-		a.timersMu.Unlock()
-		a.syncTimerBackendRefReported(current)
-
-		delayMs := math.Abs(expiry) - a.timerBackendNow()
-		if math.IsNaN(delayMs) || delayMs < 1 {
+	// Node unrefs a zero expiry without stopping the handle. Conversion may
+	// have scheduled a new timer, which must remain runnable while other work
+	// keeps the loop alive. ToInteger also maps NaN and fractions below one to
+	// zero, matching V8's IntegerValue conversion.
+	a.setTimerBackendRef(expiry > 0)
+	if expiry != 0 {
+		delayMs := math.Abs(float64(expiry)) - a.timerBackendNow()
+		if delayMs < 1 {
 			delayMs = 1
 		}
 		a.rescheduleTimerBackend(delayMs)

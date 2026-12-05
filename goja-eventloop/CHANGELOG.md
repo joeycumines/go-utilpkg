@@ -78,6 +78,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Host abort stops suspended native Go iterators before `Done` closes, even
+  when an idle runtime has no timer or tracked Promise to trigger another
+  runtime boundary. A native iterator stop calling `runtime.Goexit` no longer
+  skips the remaining iterators, terminal delay fulfillment, or rejection of
+  tracked results. Native cleanup preserves an earlier native panic and
+  restores the runtime's caller state before stop callbacks can reenter.
+- Native timer expiry conversion follows Node's integer conversion and carrier
+  reference behavior. A zero expiry unrefs a timer created during conversion
+  without canceling it; a nonzero expiry replaces its deadline, including when
+  the new deadline is later. JavaScript timer lists remain the scheduling
+  authority.
+- Handled timer callback failures retry selection before retiring the source
+  list, preserving Node's next-tick and Promise checkpoint order when multiple
+  timer lists are already due.
 - EventTarget listener interruptions and stack overflows unwind dispatch before
   later native listeners can run. Synchronous EventTarget and AbortSignal
   dispatch inside process exit handlers remains supported; nested script exit

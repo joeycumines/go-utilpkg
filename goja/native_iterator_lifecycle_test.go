@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
 	"testing"
+	"time"
 )
 
 func TestNativeIteratorLifecycle(t *testing.T) {
@@ -159,6 +161,253 @@ func TestNativeIteratorAbortSuspendedForAwait(t *testing.T) {
 		t.Fatalf("after abort: stopped=%d registered=%d", stopped, len(rt.nativeIterators))
 	}
 	assertPromiseBoundaryClean(t, rt)
+}
+
+func TestNativeIteratorAbortStopGoexit(t *testing.T) {
+	rt := New()
+	stopped, observed := 0, 0
+	if err := rt.Set("sequence", func(yield func(int) bool) {
+		defer func() {
+			stopped++
+			runtime.Goexit()
+		}()
+		yield(1)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Set("observe", func() { observed++ }); err != nil {
+		t.Fatal(err)
+	}
+	var jobs []func()
+	rt.SetPromiseJobEnqueuer(func(job func()) { jobs = append(jobs, job) })
+	if _, err := rt.RunString(`
+		globalThis.iterators = [];
+		for (let i = 0; i < 3; i++) {
+			const iterator = sequence[Symbol.iterator]();
+			Object.defineProperty(iterator, "return", { get() { observe(); } });
+			iterator.next();
+			iterators.push(iterator);
+		}
+		Promise.resolve().then(observe);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 || len(rt.nativeIterators) != 3 || stopped != 0 {
+		t.Fatalf("fixture: jobs=%d iterators=%d stopped=%d", len(jobs), len(rt.nativeIterators), stopped)
+	}
+	cause := errors.New("abort before job")
+	rt.Abort(cause)
+	boundary := func() (returned bool) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = rt.RunPromiseJob(jobs[0])
+			returned = true
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("native iterator stop did not finish")
+		}
+		return
+	}
+	// A failed first attempt must not leave the other suspended coroutines
+	// behind. Each additional boundary can stop at least one fixture resource.
+	defer func() {
+		for range 2 {
+			boundary()
+		}
+	}()
+	if boundary() {
+		t.Error("native iterator runtime.Goexit was swallowed")
+	}
+	if stopped != 3 || len(rt.nativeIterators) != 0 || observed != 0 {
+		t.Errorf("after abort: stopped=%d iterators=%d JavaScript calls=%d", stopped, len(rt.nativeIterators), observed)
+	}
+	if rt.nativeCallDepth != 0 {
+		t.Errorf("native call depth = %d after Goexit, want 0", rt.nativeCallDepth)
+	}
+	assertPromiseBoundaryClean(t, rt)
+}
+
+func TestNativeIteratorAbortCleanupPreservesNativePanic(t *testing.T) {
+	for _, boundary := range []string{"program", "callable", "promise_job"} {
+		for _, nesting := range []int{0, 1, 2} {
+			for _, stopGoexit := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/nesting=%d/goexit=%t", boundary, nesting, stopGoexit), func(t *testing.T) {
+					rt := New()
+					stopped := 0
+					if err := rt.Set("sequence", func(yield func(int) bool) {
+						defer func() {
+							stopped++
+							if stopGoexit {
+								runtime.Goexit()
+							}
+						}()
+						yield(1)
+					}); err != nil {
+						t.Fatal(err)
+					}
+					primary := errors.New("native callback failed after abort")
+					cause := errors.New("abort native callback")
+					if err := rt.Set("fail", func() {
+						rt.Abort(cause)
+						panic(primary)
+					}); err != nil {
+						t.Fatal(err)
+					}
+					var jobs []func()
+					rt.SetPromiseJobEnqueuer(func(job func()) { jobs = append(jobs, job) })
+					setup := `globalThis.iterator = sequence[Symbol.iterator](); iterator.next();`
+					body := `fail();`
+					if nesting != 0 {
+						setup = ""
+						for range nesting {
+							body = `for (const value of sequence) { ` + body + ` }`
+						}
+					}
+					value, err := rt.RunString(setup + `
+					function callFail() { ` + body + ` }
+					Promise.resolve().then(callFail);
+					callFail;
+				`)
+					if err != nil {
+						t.Fatal(err)
+					}
+					call, ok := AssertFunction(value)
+					if !ok || len(jobs) != 1 {
+						t.Fatal("native panic fixture was not initialized")
+					}
+					var recovered any
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						defer func() { recovered = recover() }()
+						switch boundary {
+						case "program":
+							_, _ = rt.RunString(`callFail()`)
+						case "callable":
+							_, _ = call(Undefined())
+						case "promise_job":
+							_ = rt.RunPromiseJob(jobs[0])
+						}
+					}()
+					select {
+					case <-done:
+					case <-time.After(5 * time.Second):
+						t.Fatal("native panic boundary did not finish")
+					}
+					if recovered != primary {
+						t.Errorf("cleanup replaced the primary native panic: recovered=%v", recovered)
+					}
+					if stopped != max(1, nesting) || len(rt.nativeIterators) != 0 || rt.nativeCallDepth != 0 {
+						t.Errorf("after panic: stopped=%d iterators=%d native calls=%d", stopped, len(rt.nativeIterators), rt.nativeCallDepth)
+					}
+					assertPromiseBoundaryClean(t, rt)
+				})
+			}
+		}
+	}
+}
+
+func TestNativeIteratorConsumerCleanupPreservesNativePanic(t *testing.T) {
+	for _, consumer := range []struct {
+		name, source string
+		stops        int
+	}{
+		{"for_of", `consumeNative();`, 1},
+		{"promise_all", `Promise.resolve = fail; Promise.all(sequence);`, 1},
+		{"iterator_map", `Iterator.from(sequence).map(fail).next();`, 1},
+		{"iterator_zip", `Iterator.zip([sequence, sequence]).map(fail).next();`, 2},
+		{"iterator_flat_map", `Iterator.from(sequence).flatMap(() => sequence).map(fail).next();`, 2},
+		{"generator_body", `
+			const generator = (function* () { for (const value of sequence) { yield value; fail(); } })();
+			generator.next();
+			generator.next();
+		`, 1},
+		{"generator_throw", `
+			const iterator = sequence[Symbol.iterator]();
+			Object.defineProperty(iterator, "throw", { get: fail });
+			const generator = (function* () {
+				for (const outer of sequence) { yield* { [Symbol.iterator]() { return iterator; } }; }
+			})();
+			generator.next();
+			generator.throw("resume");
+		`, 2},
+	} {
+		for _, abort := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/abort=%t", consumer.name, abort), func(t *testing.T) {
+				rt := New()
+				stopped := 0
+				if err := rt.Set("sequence", func(yield func(int) bool) {
+					defer func() {
+						stopped++
+						runtime.Goexit()
+					}()
+					yield(1)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				primary := errors.New("native consumer failure")
+				fail := func() {
+					if abort {
+						rt.Abort("abort native consumer")
+					}
+					panic(primary)
+				}
+				if err := rt.Set("fail", fail); err != nil {
+					t.Fatal(err)
+				}
+				if err := rt.Set("consumeNative", func() {
+					rt.ForOf(rt.Get("sequence"), func(Value) bool {
+						fail()
+						return false
+					})
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var recovered any
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					defer func() { recovered = recover() }()
+					_, _ = rt.RunString(consumer.source)
+				}()
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Fatal("native consumer did not finish")
+				}
+				// Keep a failed cleanup assertion from leaking a suspended source.
+				t.Cleanup(func() {
+					rt.Abort("release failed fixture")
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						_ = rt.RunPromiseJob(func() {})
+					}()
+					select {
+					case <-done:
+					case <-time.After(5 * time.Second):
+						t.Error("fixture native cleanup did not finish")
+					}
+				})
+				if recovered != primary {
+					t.Errorf("consumer cleanup replaced the primary native panic: recovered=%v", recovered)
+				}
+				if stopped != consumer.stops || len(rt.nativeIterators) != 0 {
+					t.Errorf("after consumer: stopped=%d iterators=%d", stopped, len(rt.nativeIterators))
+				}
+				assertPromiseBoundaryClean(t, rt)
+				if !abort {
+					if value, err := rt.RunString(`21 + 21`); err != nil || value.ToInteger() != 42 {
+						t.Errorf("native panic corrupted runtime reuse: value=%v err=%v", value, err)
+					}
+				}
+			})
+		}
+	}
 }
 
 func TestNativeIteratorStopDeferredDuringNext(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"weak"
 
+	goeventloop "github.com/joeycumines/go-eventloop"
 	"github.com/joeycumines/goja"
 )
 
@@ -71,12 +72,12 @@ func (a *Adapter) initHandlePrototypes() error {
 			return goja.Undefined()
 		}),
 		a.runtime.ToValue(func(call goja.FunctionCall) goja.Value {
-			return a.runtime.ToValue(a.runTimerUserCallback(
+			return a.runtime.ToValue(int(a.runTimerUserCallback(
 				call.Argument(0),
 				call.Argument(1),
 				call.Argument(2),
 				call.Argument(3),
-			))
+			)))
 		}),
 		a.runtime.ToValue(func(goja.FunctionCall) goja.Value {
 			return a.runtime.ToValue(a.timerBackendNow())
@@ -249,10 +250,21 @@ func (a *Adapter) nativeTimerStateRef(value goja.Value, refed bool) {
 	}
 }
 
-func (a *Adapter) runTimerUserCallback(list, timer, start, retiredAsyncID goja.Value) bool {
+// timerCallbackOutcome tells the retained timer algorithm whether Node's
+// native timer pass continues, retries selection after a handled exception,
+// or stops. Keep these values aligned with the private factory constants.
+type timerCallbackOutcome uint8
+
+const (
+	timerCallbackContinue timerCallbackOutcome = iota
+	timerCallbackRetry
+	timerCallbackStop
+)
+
+func (a *Adapter) runTimerUserCallback(list, timer, start, retiredAsyncID goja.Value) timerCallbackOutcome {
 	obj, ok := timer.(*goja.Object)
 	if !ok || obj == nil || a.timerCallbackRunner == nil || a.exiting.Load() {
-		return false
+		return timerCallbackStop
 	}
 	state, ok := a.timerStateObject(obj)
 	name := "setTimeout"
@@ -266,26 +278,28 @@ func (a *Adapter) runTimerUserCallback(list, timer, start, retiredAsyncID goja.V
 			name = "AbortSignal.timeout"
 		}
 	}
-	var result goja.Value
-	var callbackErr error
+	outcome := timerCallbackContinue
 	runErr := a.loop.RunCallbackDeferredCheckpoint(func() {
-		result, callbackErr = a.timerCallbackRunner(goja.Undefined(), list, timer, start, retiredAsyncID)
-		if callbackErr != nil {
-			if a.handleHostCallbackResult(name, callbackErr) {
-				a.yieldMicrotasks()
+		if _, err := a.timerCallbackRunner(goja.Undefined(), list, timer, start, retiredAsyncID); err != nil {
+			outcome = timerCallbackStop
+			if a.handleHostCallbackResult(name, err) {
+				outcome = timerCallbackRetry
 			}
-			return
 		}
-		outcome, ok := result.(*goja.Object)
-		if !ok || outcome == nil || !outcome.Get("0").ToBoolean() {
-			return
-		}
-		a.handleHostCallbackValue(name, outcome.Get("1"), "uncaughtException")
 	})
 	if runErr != nil && !timerBackendBenign(runErr) {
 		a.reportHostCallbackError(name, runErr)
 	}
-	return !a.exiting.Load()
+	if runErr != nil || a.exiting.Load() {
+		return timerCallbackStop
+	}
+	if outcome == timerCallbackRetry {
+		loopState := a.loop.State()
+		if loopState == goeventloop.StateTerminating || loopState == goeventloop.StateTerminated {
+			return timerCallbackStop
+		}
+	}
+	return outcome
 }
 
 func (a *Adapter) nativeImmediateRef(value goja.Value, refed bool) {

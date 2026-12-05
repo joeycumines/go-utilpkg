@@ -220,7 +220,7 @@
     {
       "id": "node-timers",
       "file": "fixtures/node-timers.js",
-      "sha256": "54a20d752e4189fca7824ee4bfa0ea1dd55ba590d068b0d9e13bdebf43191d03",
+      "sha256": "ef6e2e128a82cd3262f30c25bdabe20a4543a36d45c4f1015bb1c587bf643156",
       "class": "node",
       "comparison": "node-exact",
       "role": "semantic",

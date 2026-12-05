@@ -110,6 +110,15 @@ unresolved thenable. A native settlement observer keeps these results tracked
 without changing rejection handling, while weak registration lets abandoned
 Promises be collected during a long-lived loop.
 
+Terminal cleanup also stops suspended native Go iterators before `Done`
+closes, including when the runtime was idle when abort arrived. It does not
+read JavaScript iterator `return` properties or resume suspended JavaScript.
+If a native iterator's stop calls `runtime.Goexit`, remaining native iterators
+and pending tracked results still receive terminal cleanup. Pending `delay()`
+results retain their terminal fulfillment behavior even if an earlier
+settlement unwinds through native cleanup. An earlier native panic retains
+its identity if iterator cleanup subsequently calls `runtime.Goexit`.
+
 Native finalization also runs if ordinary timer cleanup panics or calls
 `runtime.Goexit`. It retires JavaScript admission and private roots before
 disposing tracked results, while the original native failure retains the

@@ -296,7 +296,11 @@ func TestNodeLatentRefDoesNotRearmAfterLastTimerListDrain(t *testing.T) {
 	}
 }
 
-func TestNodeLatentRefStateSurvivesEmptyDrainForLaterTimerList(t *testing.T) {
+// An empty timer pass unrefs the native handle even when a latent Timeout keeps
+// the JavaScript reference count positive. Later insertion cannot re-ref it
+// without a zero transition. Node produces the same result when a worker's exit
+// event supplies the non-timer completion used below.
+func TestNodeEmptyTimerDrainUnrefsLaterTimerList(t *testing.T) {
 	ctx, loop, runtime, _ := newAutoExitAdapter(t)
 	var runs int
 	if err := runtime.Set("recordLaterTimer", func() { runs++ }); err != nil {
@@ -327,8 +331,8 @@ func TestNodeLatentRefStateSurvivesEmptyDrainForLaterTimerList(t *testing.T) {
 	if callbackErr != nil {
 		t.Fatalf("schedule later timer list: %v", callbackErr)
 	}
-	if runs != 1 {
-		t.Fatalf("later unref timer runs = %d, want 1 under preserved latent ref state", runs)
+	if runs != 0 {
+		t.Fatalf("later unref timer runs = %d, want 0 after the empty pass unrefed the carrier", runs)
 	}
 }
 

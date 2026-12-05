@@ -1564,27 +1564,10 @@ func (r *Runtime) RunProgram(p *Program) (result Value, err error) {
 	r.nativeCallDepth++
 	defer func() { r.nativeCallDepth-- }()
 	defer func() {
-		x := recover()
 		// This also covers a failed pushCtx and direct JavaScript entry
 		// from a forwarding hook after runTry has already returned.
-		vm.restoreExecutionFrame(frame)
-		if ownsQueue && len(r.nativeIterators) != 0 && vm.isAborted() {
-			r.leaveAbrupt()
-		}
-		if x != nil {
-			if ex := asUncatchableException(x); ex != nil {
-				err = ex
-				if ownsQueue {
-					r.leaveAbrupt()
-				}
-			} else {
-				if ownsQueue {
-					// Native panics do not consume an interrupt the native
-					// code may have requested just before panicking.
-					r.leaveAbruptInternal(true)
-				}
-				panic(x)
-			}
+		if ex := r.finishNativeCall(frame, ownsQueue, recover()); ex != nil {
+			err = ex
 		}
 	}()
 	if recursive {
@@ -2725,6 +2708,27 @@ func AssertConstructor(v Value) (Constructor, bool) {
 	return nil, false
 }
 
+// finishNativeCall restores the caller before native cleanup can reenter. VM
+// completions become errors; other panics retain their original identity even
+// if an iterator stop or forwarding hook calls runtime.Goexit during cleanup.
+// A native Goexit without an earlier panic still propagates as Goexit.
+func (r *Runtime) finishNativeCall(frame vmExecutionFrame, ownsQueue bool, recovered any) error {
+	completion := asUncatchableException(recovered)
+	nativePanic := recovered != nil && completion == nil
+	if nativePanic {
+		// A deferred re-panic preserves the primary failure even if native
+		// cleanup exits while restoring the frame or finishing abort.
+		defer func() { panic(recovered) }()
+	}
+	if ownsQueue && (recovered != nil || len(r.nativeIterators) != 0 && r.vm.isAborted()) {
+		// Restore the caller before cleanup, including when an iterator stop
+		// exits from frame restoration. Native panics retain any interrupt.
+		defer r.leaveAbruptInternal(nativePanic)
+	}
+	r.vm.restoreExecutionFrame(frame)
+	return completion
+}
+
 func (r *Runtime) runWrapped(f func()) (err error) {
 	vm := r.vm
 	frame := vm.saveExecutionFrame()
@@ -2733,25 +2737,8 @@ func (r *Runtime) runWrapped(f func()) (err error) {
 	r.nativeCallDepth++
 	defer func() { r.nativeCallDepth-- }()
 	defer func() {
-		x := recover()
-		vm.restoreExecutionFrame(frame)
-		if ownsQueue && len(r.nativeIterators) != 0 && vm.isAborted() {
-			r.leaveAbrupt()
-		}
-		if x != nil {
-			if ex := asUncatchableException(x); ex != nil {
-				err = ex
-				if ownsQueue {
-					r.leaveAbrupt()
-				}
-			} else {
-				if ownsQueue {
-					// Native panics do not consume an interrupt the native
-					// code may have requested just before panicking.
-					r.leaveAbruptInternal(true)
-				}
-				panic(x)
-			}
+		if ex := r.finishNativeCall(frame, ownsQueue, recover()); ex != nil {
+			err = ex
 		}
 	}()
 	ex := r.vm.try(f)
@@ -2778,6 +2765,10 @@ var ErrPromiseJobReentry = errors.New("goja: promise job cannot reenter an activ
 // The job must be run on the same Runtime that produced it. During an active
 // async context, ErrPromiseJobReentry is returned without consuming the job.
 // Interruption takes precedence over this reentry error.
+//
+// After Abort, the job is rejected before invocation. The owner may pass an
+// empty native job to complete pending native iterator cleanup even when no
+// captured promise job remains. This does not resume JavaScript execution.
 //
 // On success, if the hook is set, any jobs the job enqueued internally are
 // forwarded to the hook. If the hook is nil, they remain in r.jobQueue and run
@@ -2809,25 +2800,8 @@ func (r *Runtime) RunPromiseJob(job func()) (err error) {
 	// Restore the entire boundary before handling their panic, retaining its
 	// original value rather than converting a catchable panic into an error.
 	defer func() {
-		x := recover()
-		vm.restoreExecutionFrame(frame)
-		if ownsQueue && len(r.nativeIterators) != 0 && vm.isAborted() {
-			r.leaveAbrupt()
-		}
-		if x != nil {
-			if ex := asUncatchableException(x); ex != nil {
-				err = ex
-				if ownsQueue {
-					r.leaveAbrupt()
-				}
-			} else {
-				if ownsQueue {
-					// Native panics do not consume an interrupt the native
-					// code may have requested just before panicking.
-					r.leaveAbruptInternal(true)
-				}
-				panic(x)
-			}
+		if ex := r.finishNativeCall(frame, ownsQueue, recover()); ex != nil {
+			err = ex
 		} else if ownsQueue {
 			r.vm.stack = nil
 			r.vm.sp = 0
@@ -3139,6 +3113,14 @@ func (i *goIteratorState) nextResult(v Value) (value Value, valid bool) {
 // can reenter Go APIs or create further iterators, so remove each entry before
 // invoking it and drain registrations made during cleanup as well.
 func (r *Runtime) closeNativeIterators() {
+	// iter.Pull forwards a source's runtime.Goexit through stop. Finish the
+	// other native resources while preserving that goroutine exit, just as
+	// closeOnAbrupt already preserves progress past a secondary stop panic.
+	defer func() {
+		if len(r.nativeIterators) != 0 {
+			r.closeNativeIterators()
+		}
+	}()
 	for len(r.nativeIterators) != 0 {
 		var current *goIteratorState
 		for current = range r.nativeIterators {
@@ -3352,11 +3334,24 @@ func isJsException(x interface{}) bool {
 	}
 }
 
+// panicAfterNativeCleanup propagates a recovered non-JavaScript completion.
+// A native panic remains primary even if cleanup calls runtime.Goexit. An
+// uncatchable VM completion still permits that native Goexit to propagate.
+func panicAfterNativeCleanup(value any, cleanup func()) {
+	if asUncatchableException(value) == nil {
+		defer func() { panic(value) }()
+		cleanup()
+		return
+	}
+	cleanup()
+	panic(value)
+}
+
 func (ir *iteratorRecord) iterate(step func(Value)) {
 	defer func() {
 		if x := recover(); x != nil {
 			if !isJsException(x) {
-				ir.closeNative()
+				panicAfterNativeCleanup(x, ir.closeNative)
 			}
 			panic(x)
 		}
@@ -3430,7 +3425,7 @@ func (r *Runtime) forOfMethod(iterable Value, method func(FunctionCall) Value, s
 	defer func() {
 		if x := recover(); x != nil {
 			if !isJsException(x) {
-				iter.closeNative()
+				panicAfterNativeCleanup(x, iter.closeNative)
 			}
 			panic(x)
 		}

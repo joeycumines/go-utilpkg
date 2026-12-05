@@ -44,6 +44,66 @@ async function nodeTimers() {
     process.on("beforeExit", beforeExit);
   });
 
+  // Keep the process alive through immediates until the replacement actually
+  // fires. This tests the zero-expiry native unref without a timing race;
+  // losing the replacement fails the enclosing fixture's deadline.
+  const expiryConversionReentry = await new Promise(function (resolve) {
+    const events = [];
+    let coercions = 0;
+    let keepAlive = setImmediate(function again() {
+      keepAlive = setImmediate(again);
+    });
+    const handle = setTimeout(function () { events.push("original"); }, 1);
+    handle._idlePrev.expiry = {
+      [Symbol.toPrimitive]: function () {
+        if (++coercions !== 2) return 1e12;
+        events.push("convert");
+        clearTimeout(handle);
+        setTimeout(function () {
+          events.push("replacement");
+          clearImmediate(keepAlive);
+          resolve({ events: events, coercions: coercions });
+        }, 1);
+        return NaN;
+      },
+    };
+  });
+
+  const handledCallbackCheckpoints = [];
+  for (const kind of ["direct", "tick"]) {
+    for (const peerDelay of [1, 20]) {
+      handledCallbackCheckpoints.push(await new Promise(function (resolve) {
+        const events = [];
+        function uncaught() { events.push("u"); }
+        process.on("uncaughtException", uncaught);
+        const first = setTimeout(function () {
+          events.push("t0");
+          if (kind === "tick") process.nextTick(function () {
+            events.push("n0");
+            throw new Error("tick");
+          });
+          process.nextTick(function () { events.push("n"); });
+          Promise.resolve().then(function () { events.push("p"); });
+          if (kind === "direct") throw new Error("direct");
+        }, 1);
+        const firstList = first._idlePrev;
+        const peer = setTimeout(function () {
+          events.push("peer");
+          setImmediate(function () {
+            process.off("uncaughtException", uncaught);
+            resolve(events);
+          });
+        }, peerDelay);
+        // The public timer/list fields make both lists due at the first
+        // native wake without waiting for a particular wall-clock interval.
+        // Equal list expiries preserve their existing insertion order.
+        first._idleStart = peer._idleStart = -1e12;
+        firstList.expiry = 0;
+        if (peerDelay !== 1) peer._idlePrev.expiry = 0;
+      }));
+    }
+  }
+
   const immediateSubclassNativeLiveness = await new Promise(function (resolve) {
     const events = [];
     let leaked;
@@ -1219,6 +1279,8 @@ async function nodeTimers() {
     handledThrowFixedNow: handledThrowFixedNow,
     handledSelectionCheckpoint: handledSelectionCheckpoint,
     handledSelectionUnref: handledSelectionUnref,
+    expiryConversionReentry: expiryConversionReentry,
+    handledCallbackCheckpoints: handledCallbackCheckpoints,
     handledSelectionExpiry: handledSelectionExpiry,
     postListCheckpoint: postListCheckpoint,
     nextPeerDiffCheckpoint: nextPeerDiffCheckpoint,

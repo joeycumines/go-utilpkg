@@ -838,7 +838,6 @@ func (vm *vm) saveExecutionFrame() (frame vmExecutionFrame) {
 }
 
 func (vm *vm) restoreExecutionFrame(frame vmExecutionFrame) {
-	vm.discardStacks(uint32(frame.iterStackLen), uint32(frame.refStackLen))
 	clear(vm.tryStack[frame.tryStackLen:])
 	vm.tryStack = vm.tryStack[:frame.tryStackLen]
 	clear(vm.callStack[frame.callStackLen:])
@@ -846,6 +845,9 @@ func (vm *vm) restoreExecutionFrame(frame vmExecutionFrame) {
 	vm.restoreCtx(&frame.context)
 	vm.sp = frame.sp
 	vm.clearStack()
+	// Native iterator stops can reenter or call runtime.Goexit. Restore all
+	// caller registers before releasing resources from the abandoned frame.
+	vm.discardStacks(uint32(frame.iterStackLen), uint32(frame.refStackLen))
 }
 
 func (g *generator) restoreOnPanic(frame vmExecutionFrame) {
@@ -1056,7 +1058,7 @@ func (g *generatorObject) validate() {
 func (g *generatorObject) completeOnPanic() {
 	if x := recover(); x != nil {
 		if !isJsException(x) {
-			g.closeNative()
+			panicAfterNativeCleanup(x, g.closeNative)
 		}
 		g.state = genStateCompleted
 		g.delegated = nil
@@ -1072,12 +1074,23 @@ func (g *generatorObject) closeNative() {
 	g.delegated = nil
 	g.gen.ctx = execCtx{}
 	g.gen.returning = nil
+	defer closeNativeIteratorStack(stack)
 	if delegated != nil {
 		delegated.closeNative()
 	}
-	for i := len(stack) - 1; i >= 0; i-- {
+}
+
+func closeNativeIteratorStack(stack []iterStackItem) {
+	defer func() {
+		if len(stack) != 0 {
+			closeNativeIteratorStack(stack)
+		}
+	}()
+	for len(stack) != 0 {
+		i := len(stack) - 1
 		item := stack[i]
 		stack[i] = iterStackItem{}
+		stack = stack[:i]
 		if item.iter != nil {
 			item.iter.closeNative()
 		}
