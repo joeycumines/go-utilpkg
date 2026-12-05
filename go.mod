@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/BurntSushi/toml v1.6.0 // indirect
-	github.com/KimMachineGun/automemlimit v1.0.1 // indirect
+	github.com/KimMachineGun/automemlimit v1.0.2 // indirect
 	github.com/aclements/go-moremath v0.0.0-20241023150245-c8bbc672ef66 // indirect
 	github.com/aws/aws-sdk-go v1.44.259 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
@@ -15,13 +15,13 @@ require (
 	github.com/joeycumines/simple-command-output-filter v0.2.1 // indirect
 	github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58 // indirect
 	github.com/yuin/goldmark v1.8.7 // indirect
-	golang.org/x/exp/typeparams v0.0.0-20261112173441-d10d3b464990 // indirect
+	golang.org/x/exp/typeparams v0.0.0-20261204235906-32bfc6760be1 // indirect
 	golang.org/x/mod v0.43.0 // indirect
-	golang.org/x/perf v0.0.0-20261009192801-be2c69fb417e // indirect
+	golang.org/x/perf v0.0.0-20261117185222-4febdb082b2c // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/telemetry v0.0.0-20261111153349-cdaf7e97dd7b // indirect
-	golang.org/x/tools v0.52.0 // indirect
+	golang.org/x/telemetry v0.0.0-20261202151440-a64a06f94404 // indirect
+	golang.org/x/tools v0.53.0 // indirect
 	golang.org/x/tools/cmd/godoc v0.1.0-deprecated // indirect
 	golang.org/x/tools/godoc v0.1.0-deprecated // indirect
 	honnef.co/go/tools v0.8.2 // indirect

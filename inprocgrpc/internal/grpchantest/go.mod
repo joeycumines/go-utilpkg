@@ -15,14 +15,14 @@ require (
 require (
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/jhump/protoreflect v1.19.0 // indirect
-	github.com/jhump/protoreflect/v2 v2.0.0 // indirect
-	github.com/joeycumines/go-catrate v0.0.0-20261011012218-29b87efa7627 // indirect
-	github.com/joeycumines/goroutineid v1.1.1 // indirect
+	github.com/jhump/protoreflect/v2 v2.0.1 // indirect
+	github.com/joeycumines/go-catrate v0.0.0-20261113052754-abefed04962d // indirect
+	github.com/joeycumines/goroutineid v1.2.0 // indirect
 	github.com/joeycumines/logiface v0.7.0 // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
-	golang.org/x/exp v0.0.0-20261112173441-d10d3b464990 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1 // indirect
+	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972 // indirect
 )

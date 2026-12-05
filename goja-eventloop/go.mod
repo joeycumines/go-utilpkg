@@ -10,12 +10,12 @@ require (
 )
 
 require (
-	github.com/dlclark/regexp2/v2 v2.13.3 // indirect
+	github.com/dlclark/regexp2/v2 v2.14.0 // indirect
 	github.com/go-sourcemap/sourcemap v2.1.4+incompatible // indirect
-	github.com/google/pprof v0.0.0-20261118010117-084b33a85f63 // indirect
-	github.com/joeycumines/go-catrate v0.0.0-20261011012218-29b87efa7627 // indirect
-	github.com/joeycumines/goroutineid v1.1.1 // indirect
-	golang.org/x/exp v0.0.0-20261112173441-d10d3b464990 // indirect
+	github.com/google/pprof v0.0.0-20261202234627-4b15199a2382 // indirect
+	github.com/joeycumines/go-catrate v0.0.0-20261113052754-abefed04962d // indirect
+	github.com/joeycumines/goroutineid v1.2.0 // indirect
+	golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )
