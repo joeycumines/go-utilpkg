@@ -797,7 +797,8 @@ func (ar *asyncRunner) start(nArgs int) {
 	ar.gen.vm = r.vm
 	frame := r.vm.saveExecutionFrame()
 	frame.sp -= nArgs + 2 // the call owns its callee, this, and arguments
-	defer ar.gen.restoreOnPanic(frame)
+	completed := false
+	defer func() { ar.gen.restoreOnAbrupt(frame, recover(), completed) }()
 	ar.promiseCap = r.newPromiseCapability(r.getPromise())
 	sp := r.vm.sp
 	ctx := ar.gen.enter()
@@ -810,6 +811,7 @@ func (ar *asyncRunner) start(nArgs int) {
 	if ex != nil {
 		r.vm.sp = sp - nArgs - 2
 	}
+	completed = true
 }
 
 type generator struct {
@@ -850,15 +852,23 @@ func (vm *vm) restoreExecutionFrame(frame vmExecutionFrame) {
 	vm.discardStacks(uint32(frame.iterStackLen), uint32(frame.refStackLen))
 }
 
-func (g *generator) restoreOnPanic(frame vmExecutionFrame) {
-	if x := recover(); x != nil {
-		// The VM's throw handler stops at the generator's own panic marker.
-		// Remove that marker and restore the caller before propagating it.
-		g.vm.restoreExecutionFrame(frame)
-		g.ctx = execCtx{}
-		g.returning = nil
-		panic(x)
+// restoreOnAbrupt restores the caller's execution frame when a generator or
+// async body exits abruptly. Suspended generator state is cleared before the
+// frame restore so a runtime.Goexit from a native iterator stop can neither
+// erase a recovered panic nor leave stale state behind. A normal completion
+// (recovered == nil && completed) restores nothing.
+func (g *generator) restoreOnAbrupt(frame vmExecutionFrame, recovered any, completed bool) {
+	if recovered == nil && completed {
+		return
 	}
+	// The VM's throw handler stops at the generator's own panic marker.
+	// Remove that marker and restore the caller before propagating it.
+	g.ctx = execCtx{}
+	g.returning = nil
+	if recovered != nil {
+		panicAfterNativeCleanup(recovered, func() { g.vm.restoreExecutionFrame(frame) })
+	}
+	g.vm.restoreExecutionFrame(frame)
 }
 
 func (g *generator) storeLengths() {
@@ -1003,7 +1013,9 @@ func (g *generator) leaveNext(ctx genEnterNextCtx) {
 }
 
 func (g *generator) next(v Value) (Value, resultType, *Exception) {
-	defer g.restoreOnPanic(g.vm.saveExecutionFrame())
+	frame := g.vm.saveExecutionFrame()
+	completed := false
+	defer func() { g.restoreOnAbrupt(frame, recover(), completed) }()
 	ctx := g.enterNext()
 	defer g.leaveNext(ctx)
 
@@ -1011,20 +1023,25 @@ func (g *generator) next(v Value) (Value, resultType, *Exception) {
 		g.vm.push(v)
 	}
 	res, done, ex := g.step()
+	completed = true
 	return res, done, ex
 }
 
 func (g *generator) nextThrow(v interface{}) (Value, resultType, *Exception) {
-	defer g.restoreOnPanic(g.vm.saveExecutionFrame())
+	frame := g.vm.saveExecutionFrame()
+	completed := false
+	defer func() { g.restoreOnAbrupt(frame, recover(), completed) }()
 	ctx := g.enterNext()
 	defer g.leaveNext(ctx)
 
 	ex := g.vm.handleThrow(v)
 	if ex != nil {
+		completed = true
 		return nil, resultNormal, ex
 	}
 
 	res, resType, ex := g.step()
+	completed = true
 	return res, resType, ex
 }
 
@@ -1034,7 +1051,8 @@ func (g *generatorObject) init(vmCall func(*vm, int), nArgs int) {
 	g.gen.vm = vm
 	frame := vm.saveExecutionFrame()
 	frame.sp -= nArgs + 2
-	defer g.gen.restoreOnPanic(frame)
+	completed := false
+	defer func() { g.gen.restoreOnAbrupt(frame, recover(), completed) }()
 
 	ctx := g.gen.enter()
 	defer g.gen.leaveNext(ctx) // see asyncRunner.start()
@@ -1047,6 +1065,7 @@ func (g *generatorObject) init(vmCall func(*vm, int), nArgs int) {
 	}
 
 	g.state = genStateSuspendedStart
+	completed = true
 }
 
 func (g *generatorObject) validate() {
@@ -1055,17 +1074,20 @@ func (g *generatorObject) validate() {
 	}
 }
 
-func (g *generatorObject) completeOnPanic() {
-	if x := recover(); x != nil {
-		if !isJsException(x) {
-			panicAfterNativeCleanup(x, g.closeNative)
-		}
+// finishOnAbrupt completes the generator when its body exits abruptly. A
+// JavaScript exception follows the normal completion path; any other recovered
+// value, or a direct runtime.Goexit, releases native resources via
+// finishNativeCleanup so a stop's Goexit can neither replace the primary
+// failure nor strand the generator.
+func (g *generatorObject) finishOnAbrupt(recovered any, completed bool) {
+	if recovered != nil && isJsException(recovered) {
 		g.state = genStateCompleted
 		g.delegated = nil
 		g.gen.ctx = execCtx{}
 		g.gen.returning = nil
-		panic(x)
+		panic(recovered)
 	}
+	finishNativeCleanup(recovered, completed, g.closeNative)
 }
 
 func (g *generatorObject) closeNative() {
@@ -1207,10 +1229,11 @@ func (g *generatorObject) callDelegated(method func(FunctionCall) Value, v Value
 
 func (g *generatorObject) nextResult(v Value) (Value, bool) {
 	g.validate()
-	defer g.completeOnPanic()
 	if g.state == genStateCompleted {
 		return _undefined, false
 	}
+	completed := false
+	defer func() { g.finishOnAbrupt(recover(), completed) }()
 	if g.delegated != nil {
 		var value Value
 		var valid bool
@@ -1226,10 +1249,13 @@ func (g *generatorObject) nextResult(v Value) (Value, bool) {
 		if ex != nil {
 			g.delegated = nil
 			g.state = genStateExecuting
-			return g.stepResult(g.gen.nextThrow(ex))
+			ret, ok := g.stepResult(g.gen.nextThrow(ex))
+			completed = true
+			return ret, ok
 		}
 
 		if valid {
+			completed = true
 			return value, true
 		} else {
 			g.delegated = nil
@@ -1240,20 +1266,24 @@ func (g *generatorObject) nextResult(v Value) (Value, bool) {
 		v = nil
 	}
 	g.state = genStateExecuting
-	return g.stepResult(g.gen.next(v))
+	ret, ok := g.stepResult(g.gen.next(v))
+	completed = true
+	return ret, ok
 }
 
 func (g *generatorObject) next(v Value) Value {
 	g.validate()
-	defer g.completeOnPanic()
 	if g.state == genStateCompleted {
 		return g.val.runtime.createIterResultObject(_undefined, true)
 	}
+	completed := false
+	defer func() { g.finishOnAbrupt(recover(), completed) }()
 	if g.delegated != nil {
 		res, done := g.tryCallDelegated(func() (Value, bool) {
 			return g.callDelegated(g.delegated.next, v)
 		})
 		if !done {
+			completed = true
 			return res
 		} else {
 			v = res
@@ -1263,18 +1293,21 @@ func (g *generatorObject) next(v Value) Value {
 		v = nil
 	}
 	g.state = genStateExecuting
-	return g.step(g.gen.next(v))
+	ret := g.step(g.gen.next(v))
+	completed = true
+	return ret
 }
 
 func (g *generatorObject) throw(v Value) Value {
 	g.validate()
-	defer g.completeOnPanic()
 	if g.state == genStateSuspendedStart {
 		g.state = genStateCompleted
 	}
 	if g.state == genStateCompleted {
 		panic(v)
 	}
+	completed := false
+	defer func() { g.finishOnAbrupt(recover(), completed) }()
 	if d := g.delegated; d != nil {
 		res, done := g.tryCallDelegated(func() (Value, bool) {
 			method := toMethod(g.delegated.iterator.self.getStr("throw", nil))
@@ -1286,21 +1319,25 @@ func (g *generatorObject) throw(v Value) Value {
 			panic(g.val.runtime.NewTypeError("The iterator does not provide a 'throw' method"))
 		})
 		if !done {
+			completed = true
 			return res
 		}
 		if g.state != genStateSuspendedYieldRes {
 			res = nil
 		}
 		g.state = genStateExecuting
-		return g.step(g.gen.next(res))
+		ret := g.step(g.gen.next(res))
+		completed = true
+		return ret
 	}
 	g.state = genStateExecuting
-	return g.step(g.gen.nextThrow(v))
+	ret := g.step(g.gen.nextThrow(v))
+	completed = true
+	return ret
 }
 
 func (g *generatorObject) _return(v Value) Value {
 	g.validate()
-	defer g.completeOnPanic()
 	if g.state == genStateSuspendedStart {
 		g.state = genStateCompleted
 	}
@@ -1308,6 +1345,9 @@ func (g *generatorObject) _return(v Value) Value {
 	if g.state == genStateCompleted {
 		return g.val.runtime.createIterResultObject(v, true)
 	}
+
+	completed := false
+	defer func() { g.finishOnAbrupt(recover(), completed) }()
 
 	if d := g.delegated; d != nil {
 		res, done := g.tryCallDelegated(func() (Value, bool) {
@@ -1319,6 +1359,7 @@ func (g *generatorObject) _return(v Value) Value {
 			return v, true
 		})
 		if !done {
+			completed = true
 			return res
 		} else {
 			v = res
@@ -1327,7 +1368,9 @@ func (g *generatorObject) _return(v Value) Value {
 
 	g.gen.returning = v
 	g.state = genStateExecuting
-	defer g.gen.restoreOnPanic(g.gen.vm.saveExecutionFrame())
+	frame := g.gen.vm.saveExecutionFrame()
+	frameCompleted := false
+	defer func() { g.gen.restoreOnAbrupt(frame, recover(), frameCompleted) }()
 	ctx := g.gen.enterNext()
 	// Deferred before enterNextFinallyFrame() and restoreStacks(): both may close iterators, i.e. run JS that can
 	// be interrupted.
@@ -1345,11 +1388,17 @@ func (g *generatorObject) _return(v Value) Value {
 
 		vm.sp = vm.sb - 1
 
-		return g.val.runtime.createIterResultObject(v, true)
+		ret := g.val.runtime.createIterResultObject(v, true)
+		frameCompleted = true
+		completed = true
+		return ret
 	}
 	res, done, ex := g.gen.step()
 
-	return g.step(res, done, ex)
+	ret := g.step(res, done, ex)
+	frameCompleted = true
+	completed = true
+	return ret
 }
 
 func (f *baseJsFuncObject) generatorCall(vmCall func(*vm, int), nArgs int) Value {

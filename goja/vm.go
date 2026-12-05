@@ -1093,8 +1093,14 @@ func (vm *vm) discardStacks(iterLen, refLen uint32) {
 }
 
 func (vm *vm) restoreStacks(iterLen, refLen uint32) (ex *Exception) {
-	// Restore other stacks
-	defer vm.discardStacks(iterLen, refLen)
+	// Restore other stacks. A native panic from a return callback must stay
+	// primary even if discarding the remaining iterators calls runtime.Goexit.
+	defer func() {
+		if x := recover(); x != nil {
+			panicAfterNativeCleanup(x, func() { vm.discardStacks(iterLen, refLen) })
+		}
+		vm.discardStacks(iterLen, refLen)
+	}()
 	for i := len(vm.iterStack) - 1; i >= int(iterLen); i-- {
 		if iter := vm.iterStack[i].iter; iter != nil {
 			ex1 := vm.try(func() {

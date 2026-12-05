@@ -48,24 +48,22 @@ func (h *iteratorHelperObject) nextResult(_ Value) (Value, bool) {
 		return _undefined, false
 	}
 	h.state = iteratorHelperExecuting
+	completed := false
 	defer func() {
-		if x := recover(); x != nil {
-			h.state = iteratorHelperCompleted
-			if !isJsException(x) {
-				panicAfterNativeCleanup(x, h.closeNative)
-			}
-			panic(x)
-		}
-		if h.state == iteratorHelperExecuting {
+		x := recover()
+		if x != nil {
 			h.state = iteratorHelperCompleted
 		}
+		finishNativeCleanup(x, completed, h.closeNative)
 	}()
 	value, ok := h.step()
 	if !ok {
 		h.state = iteratorHelperCompleted
+		completed = true
 		return _undefined, false
 	}
 	h.state = iteratorHelperSuspendedYield
+	completed = true
 	return value, true
 }
 
@@ -83,22 +81,21 @@ func (h *iteratorHelperObject) _return() Value {
 		return r.createIterResultObject(_undefined, true)
 	case iteratorHelperSuspendedStart:
 		h.state = iteratorHelperCompleted
-		if h.abort != nil {
-			h.abort()
-		} else {
-			h.underlying.returnIter()
-		}
-		return r.createIterResultObject(_undefined, true)
+	default:
+		h.state = iteratorHelperExecuting
 	}
-	h.state = iteratorHelperExecuting
+	completed := false
 	defer func() {
+		x := recover()
 		h.state = iteratorHelperCompleted
+		finishNativeCleanup(x, completed, h.closeNative)
 	}()
 	if h.abort != nil {
 		h.abort()
 	} else {
 		h.underlying.returnIter()
 	}
+	completed = true
 	return r.createIterResultObject(_undefined, true)
 }
 
@@ -210,16 +207,26 @@ func closeIterators(iters []*iteratorRecord, ex interface{}) {
 	if ex != nil && !isJsException(ex) {
 		panicAfterNativeCleanup(ex, func() { closeNativeIteratorRecords(iters) })
 	}
+	// A native stop may call runtime.Goexit: keep draining the remaining
+	// iterators while unwinding, and keep a native close panic primary.
+	remaining := iters
+	defer func() {
+		if len(remaining) != 0 {
+			closeNativeIteratorRecords(remaining)
+		}
+	}()
 	for i := len(iters) - 1; i >= 0; i-- {
 		if iter := iters[i]; iter != nil {
 			if closeEx := tryFunc(iter.returnIter); closeEx != nil {
 				if !isJsException(closeEx) {
-					closeIterators(iters[:i+1], closeEx)
+					remaining = nil
+					panicAfterNativeCleanup(closeEx, func() { closeNativeIteratorRecords(iters[:i+1]) })
 				} else if ex == nil {
 					ex = closeEx
 				}
 			}
 		}
+		remaining = iters[:i]
 	}
 	if ex != nil {
 		panic(ex)

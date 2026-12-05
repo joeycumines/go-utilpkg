@@ -3024,6 +3024,10 @@ func (ir *iteratorRecord) closeNative() {
 func (r *Runtime) runNativeIteratorCleanup(stop func()) {
 	frame := r.vm.saveExecutionFrame()
 	defer func() {
+		// A stop callback's panic is secondary to whatever unwind is already
+		// in flight (the caller re-panics its own primary via
+		// panicAfterNativeCleanup), so it is discarded here. A stop's
+		// runtime.Goexit is not recoverable and still propagates naturally.
 		_ = recover()
 		// Native cleanup may use direct Value APIs, which need a frame
 		// boundary even when the callback fails with a native panic.
@@ -3086,15 +3090,24 @@ func (i *goIteratorState) nextResult(v Value) (value Value, valid bool) {
 		panic(i.runtime.NewTypeError("Go iterator is already running"))
 	}
 	i.inNext = true
+	completed := false
 	defer func() {
 		i.inNext = false
 		if x := recover(); x != nil {
-			// Closing must not replace the exception or panic from next.
+			// Closing must not replace the exception or panic from next,
+			// including when the source's stop calls runtime.Goexit. An
+			// uncatchable completion lets that Goexit propagate instead.
+			panicAfterNativeCleanup(x, i.closeOnAbrupt)
+		}
+		if !completed {
+			// A direct runtime.Goexit from next still releases the source.
 			i.closeOnAbrupt()
-			panic(x)
+			return
 		}
 		if i.stopPending {
 			if i.runtime.vm.isAborted() {
+				// An aborted runtime must not resume the pull coroutine;
+				// closeOnAbrupt releases it without reentering the source.
 				i.closeOnAbrupt()
 			} else {
 				i.stopNow()
@@ -3105,6 +3118,7 @@ func (i *goIteratorState) nextResult(v Value) (value Value, valid bool) {
 	if !valid {
 		i.close()
 	}
+	completed = true
 	return
 }
 
@@ -3347,15 +3361,27 @@ func panicAfterNativeCleanup(value any, cleanup func()) {
 	panic(value)
 }
 
-func (ir *iteratorRecord) iterate(step func(Value)) {
-	defer func() {
-		if x := recover(); x != nil {
-			if !isJsException(x) {
-				panicAfterNativeCleanup(x, ir.closeNative)
-			}
-			panic(x)
+// finishNativeCleanup runs native-only resource cleanup when an operation
+// exits via a non-JavaScript panic, an uncatchable VM completion, or a direct
+// runtime.Goexit (recovered == nil && !completed). Recovered JavaScript
+// exceptions re-panic without bypassing the JavaScript iterator-closing
+// protocol, and a normal completion (recovered == nil && completed) leaves the
+// resource lifecycle to the operation itself.
+func finishNativeCleanup(recovered any, completed bool, cleanup func()) {
+	if recovered != nil {
+		if !isJsException(recovered) {
+			panicAfterNativeCleanup(recovered, cleanup)
 		}
-	}()
+		panic(recovered)
+	}
+	if !completed {
+		cleanup()
+	}
+}
+
+func (ir *iteratorRecord) iterate(step func(Value)) {
+	completed := false
+	defer func() { finishNativeCleanup(recover(), completed, ir.closeNative) }()
 	r := ir.iterator.runtime
 	for {
 		if ir.next == nil {
@@ -3377,6 +3403,7 @@ func (ir *iteratorRecord) iterate(step func(Value)) {
 			panic(ret)
 		}
 	}
+	completed = true
 }
 
 func (ir *iteratorRecord) step() (value Value, ex *Exception) {
@@ -3396,6 +3423,8 @@ func (ir *iteratorRecord) returnIter() {
 	if ir.iterator == nil {
 		return
 	}
+	completed := false
+	defer func() { finishNativeCleanup(recover(), completed, ir.closeNative) }()
 	retMethod := toMethod(ir.iterator.self.getStr("return", nil))
 	if retMethod != nil {
 		ir.iterator.runtime.toObject(retMethod(FunctionCall{This: ir.iterator}))
@@ -3403,6 +3432,7 @@ func (ir *iteratorRecord) returnIter() {
 	ir.iterator = nil
 	ir.next = nil
 	ir.nextRes = nil
+	completed = true
 }
 
 func (ir *iteratorRecord) close() {
@@ -3422,14 +3452,8 @@ func (r *Runtime) ForOf(iterable Value, step func(curValue Value) (continueItera
 
 func (r *Runtime) forOfMethod(iterable Value, method func(FunctionCall) Value, step func(curValue Value) (continueIteration bool)) {
 	iter := r.getIterator(iterable, method)
-	defer func() {
-		if x := recover(); x != nil {
-			if !isJsException(x) {
-				panicAfterNativeCleanup(x, iter.closeNative)
-			}
-			panic(x)
-		}
-	}()
+	completed := false
+	defer func() { finishNativeCleanup(recover(), completed, iter.closeNative) }()
 	for {
 		value, ex := iter.step()
 		if ex != nil {
@@ -3452,6 +3476,7 @@ func (r *Runtime) forOfMethod(iterable Value, method func(FunctionCall) Value, s
 			break
 		}
 	}
+	completed = true
 }
 
 func (r *Runtime) createIterResultObject(value Value, done bool) Value {
