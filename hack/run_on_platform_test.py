@@ -23,6 +23,18 @@ HERE = Path(__file__).resolve().parent
 REAL_TOOLS = {name: shutil.which(name) for name in ("git", "perl", "tar")}
 
 
+def extract_linux_tar():
+    """Extract stdin literally like GNU tar in the Linux container.
+
+    macOS bsdtar silently consumes "._*" archive members as AppleDouble
+    metadata during extraction even when they are ordinary tar entries.
+    """
+    kwargs = {"filter": "fully_trusted"} if hasattr(tarfile, "fully_trusted_filter") else {}
+    with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
+        archive.extractall(".", **kwargs)
+    return 0
+
+
 def transport(kind, args):
     root = Path(os.environ["PLATFORM_TEST_ROOT"])
     with (root / "transport.jsonl").open("a") as output:
@@ -31,9 +43,13 @@ def transport(kind, args):
         archive = sys.stdin.buffer.read()
         (root / "archive.tar").write_bytes(archive)
         # Keep the container's script and positional arguments, substituting
-        # only the isolated /src directory and GNU tar's diagnostic option.
+        # only the isolated /src directory and Linux GNU tar extraction.
         script = args[8].replace("/src", shlex.quote(str(root / "src")))
-        script = script.replace(" --warning=no-unknown-keyword", "")
+        tar_cmd = "tar --warning=no-unknown-keyword -xf -"
+        if tar_cmd not in script:
+            raise AssertionError("unexpected container tar command: " + script)
+        extract_cmd = " ".join(map(shlex.quote, [sys.executable, str(Path(__file__).resolve()), "--extract"]))
+        script = script.replace(tar_cmd, extract_cmd, 1)
         return subprocess.run(["sh", "-c", script, *args[9:]], input=archive).returncode
     command = args[-1]
     if "-EncodedCommand " in command:
@@ -254,6 +270,8 @@ class PlatformArchiveTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--extract":
+        sys.exit(extract_linux_tar())
     if len(sys.argv) > 1 and sys.argv[1] == "--transport":
         sys.exit(transport(sys.argv[2], sys.argv[3:]))
     if len(sys.argv) > 1 and sys.argv[1] == "--tool":
