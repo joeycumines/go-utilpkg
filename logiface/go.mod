@@ -9,4 +9,4 @@ require (
 	golang.org/x/exp v0.0.0-20261206190424-7640f1e0f9bf
 )
 
-require github.com/joeycumines/go-utilpkg/jsonenc v0.0.0-20261206063731-a72610e7f54b // indirect
+require github.com/joeycumines/go-utilpkg/jsonenc v0.0.0-20261206201244-34cb71ed2cab // indirect

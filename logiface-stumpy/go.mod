@@ -3,7 +3,7 @@ module github.com/joeycumines/stumpy
 go 1.27.4
 
 require (
-	github.com/joeycumines/go-utilpkg/jsonenc v0.0.0-20261206063731-a72610e7f54b
+	github.com/joeycumines/go-utilpkg/jsonenc v0.0.0-20261206201244-34cb71ed2cab
 	github.com/joeycumines/logiface v0.7.0
 	github.com/joeycumines/logiface-testsuite v0.0.0-20261113052742-91e69f3570d3
 )

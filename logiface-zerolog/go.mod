@@ -13,7 +13,7 @@ require (
 	github.com/aclements/go-moremath v0.0.0-20241023150245-c8bbc672ef66 // indirect
 	github.com/hexops/gotextdiff v1.0.3 // indirect
 	github.com/joeycumines/go-catrate v0.0.0-20261113052754-abefed04962d // indirect
-	github.com/joeycumines/go-utilpkg/jsonenc v0.0.0-20261206063731-a72610e7f54b // indirect
+	github.com/joeycumines/go-utilpkg/jsonenc v0.0.0-20261206201244-34cb71ed2cab // indirect
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	golang.org/x/exp v0.0.0-20261206190424-7640f1e0f9bf // indirect

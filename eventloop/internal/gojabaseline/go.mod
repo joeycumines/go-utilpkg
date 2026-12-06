@@ -3,8 +3,8 @@ module github.com/joeycumines/go-eventloop/internal/gojabaseline
 go 1.27.4
 
 require (
-	github.com/joeycumines/goja v0.0.0-20261129035132-99b96424b92c
-	github.com/joeycumines/goja_nodejs v0.0.0-20261129134948-67a9cb784521
+	github.com/joeycumines/goja v0.0.0-20261206201419-53776077c5c6
+	github.com/joeycumines/goja_nodejs v0.0.0-20261206201339-dd3bf249aae1
 )
 
 require (

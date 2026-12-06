@@ -2,8 +2,8 @@ github.com/hexops/gotextdiff v1.0.3 h1:gitA9+qJrrTCsiCl7+kh75nPqQt1cx4ZkudSTLoUq
 github.com/hexops/gotextdiff v1.0.3/go.mod h1:pSWU5MAI3yDq+fZBTazCSJysOMbxWL1BSow5/V2vxeg=
 github.com/joeycumines/go-catrate v0.0.0-20261113052754-abefed04962d h1:SJ+7gh24NmbTSkXg4wQcWoqjnXRYeq80mvNCBd4zKrs=
 github.com/joeycumines/go-catrate v0.0.0-20261113052754-abefed04962d/go.mod h1:/WTYMbUdG5GXf/i3+1Hoifa3xha+D7TM5kQsmbHtAVQ=
-github.com/joeycumines/go-utilpkg/jsonenc v0.0.0-20261206063731-a72610e7f54b h1:6eGZSHfP4BOVctH3J/0XNGxM79fMWOGuOy3WWeGxwe4=
-github.com/joeycumines/go-utilpkg/jsonenc v0.0.0-20261206063731-a72610e7f54b/go.mod h1:Gdg/p8Az+qi+h8yfLnKC9yRE8SFKP8B/TDcJCkusEzE=
+github.com/joeycumines/go-utilpkg/jsonenc v0.0.0-20261206201244-34cb71ed2cab h1:fQFl0Hrz393hC7QMLs3BFXyv1ly9ExBjXJGDcL9CjMs=
+github.com/joeycumines/go-utilpkg/jsonenc v0.0.0-20261206201244-34cb71ed2cab/go.mod h1:Gdg/p8Az+qi+h8yfLnKC9yRE8SFKP8B/TDcJCkusEzE=
 github.com/joeycumines/logiface-testsuite v0.0.0-20260429212851-bc3fc9711265 h1:PB/UOvptmoxiubO1Ei8cd/ZbnvzsSPom+4UFVYAW474=
 github.com/joeycumines/logiface-testsuite v0.0.0-20260429212851-bc3fc9711265/go.mod h1:HBldGE3yALKSgeyK/bN0k/hGiA8C69iD2ys74/air5E=
 github.com/joeycumines/stumpy v0.4.1 h1:4idZEq/2Fi6mAy9sdk8j+P+ENlaLh1S8c9ymZQLoNzA=

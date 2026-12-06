@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/joeycumines/go-eventloop v0.1.0
-	github.com/joeycumines/goja v0.0.0-20261129035132-99b96424b92c
+	github.com/joeycumines/goja v0.0.0-20261206201419-53776077c5c6
 	github.com/joeycumines/logiface v0.7.0
 	golang.org/x/mod v0.43.0
 )
