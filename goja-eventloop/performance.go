@@ -22,16 +22,9 @@ func (a *Adapter) bindPerformance(journal *installationJournal, eventTargetProto
 		clock = goeventloop.NewLoopPerformance(a.loop)
 	}
 
-	constructorValue := a.runtime.ToValue(func(goja.ConstructorCall) *goja.Object {
+	constructor := a.runtime.NewNativeConstructor(func(goja.ConstructorCall) *goja.Object {
 		panic(a.performanceTypeError("Illegal constructor"))
-	})
-	constructor, ok := constructorValue.(*goja.Object)
-	if !ok || constructor == nil {
-		return nil, fmt.Errorf("initialize Performance: constructor is not an object")
-	}
-	if err := defineWebFunction(a.runtime, constructor, "Performance", 0, "define Performance constructor"); err != nil {
-		return nil, err
-	}
+	}, "Performance", 0)
 	prototype, ok := constructor.Get("prototype").(*goja.Object)
 	if !ok || prototype == nil {
 		return nil, fmt.Errorf("initialize Performance: prototype is not an object")

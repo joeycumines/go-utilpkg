@@ -177,12 +177,9 @@ func (a *Adapter) bindEventPrototype(constructor *goja.Object) error {
 			return fmt.Errorf("define Event.prototype.%s: %w", constant.name, err)
 		}
 	}
-	isTrusted := a.runtime.ToValue(func(call goja.FunctionCall) goja.Value {
+	isTrusted := a.runtime.NewNativeFunc(func(call goja.FunctionCall) goja.Value {
 		return a.runtime.ToValue(a.eventThis(call.This).isTrusted)
-	})
-	if err := defineWebFunction(a.runtime, isTrusted, "get isTrusted", 0, "define Event isTrusted getter"); err != nil {
-		return err
-	}
+	}, "get isTrusted", 0)
 	if err := defineWebTag(a.runtime, prototype, "Event"); err != nil {
 		return err
 	}

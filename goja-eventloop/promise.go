@@ -440,7 +440,7 @@ func (a *Adapter) bindNativePromiseExtensionsLimit(promise *goja.Object, element
 			// conversion would consult user coercion hooks and name accessors.
 			description, err := functionToString(object)
 			if err != nil {
-				panic(err)
+				a.panicJSException(err)
 			}
 			return description
 		}

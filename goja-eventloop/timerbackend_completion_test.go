@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -275,5 +276,56 @@ func TestTimerBackendExpiryForeignInterruption(t *testing.T) {
 	case record := <-records:
 		t.Errorf("duplicate foreign interruption diagnostic: %q / %q", record.component, record.message)
 	default:
+	}
+}
+
+// Expiry conversion failures that raise a JavaScript exception must be wrapped
+// safely before entering eventloop panic diagnostics so logging never invokes
+// user coercion hooks on the thrown object (synchronously or off-owner).
+func TestTimerBackendExpiryExceptionDoesNotCoerceOnLog(t *testing.T) {
+	a, records := newFormattingHostBoundaryAdapter(t)
+	var thrown *goja.Object
+	var coercions atomic.Int32
+	installTimerExpiryConversion(t, a, func(vm *goja.Runtime) error {
+		if err := vm.Set("coerced", func() { coercions.Add(1) }); err != nil {
+			return err
+		}
+		val, err := vm.RunString(`({
+			[Symbol.toPrimitive]() { coerced(); return "unsafe"; },
+			toString() { coerced(); return "unsafe"; },
+		})`)
+		if err != nil {
+			return err
+		}
+		thrown = val.ToObject(vm)
+		return vm.Set("failConversion", func() { panic(thrown) })
+	}, `failConversion();`)
+	var record hostBoundaryLogRecord
+	select {
+	case record = <-records:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timer expiry conversion failure was not reported")
+	}
+	// Format the reported error from a separate goroutine to exercise off-owner
+	// diagnostic logging under -race.
+	formatted := make(chan string, 1)
+	go func() { formatted <- record.err.Error() }()
+	if message := <-formatted; !strings.Contains(message, "convert timer expiry") || strings.Contains(message, "unsafe") {
+		t.Errorf("unexpected expiry diagnostic message: %q", message)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := a.loop.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	awaitHostAbort(t, a.Done(), "shutdown after expiry exception")
+
+	if n := coercions.Load(); n != 0 {
+		t.Errorf("timer expiry diagnostic coerced thrown JS object %d times, want 0", n)
+	}
+	var exception *goja.Exception
+	if !errors.As(record.err, &exception) || exception.Value() != thrown {
+		t.Errorf("conversion exception lost its identity: %T (%v)", record.panicValue, record.err)
 	}
 }

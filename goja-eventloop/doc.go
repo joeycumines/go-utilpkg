@@ -127,9 +127,13 @@
 // Thrown callback errors emit `process.uncaughtExceptionMonitor` and
 // `process.uncaughtException`; without an `uncaughtException` handler the adapter
 // enters the fatal path, emits `exit`, and suppresses later JavaScript callbacks,
-// including `exit` microtasks and Promise jobs. Synchronous `AbortSignal` and
+// including `exit` microtasks and Promise jobs. Catchable `AbortSignal` and
 // `EventTarget` callback invocation or `handleEvent` lookup failures use the
-// same process exception path. Listener return values are ignored; returned
+// same process exception path; uncatchable completions, including
+// `process.exit()`, host abort, and stack overflow, unwind the current dispatch
+// before later listeners or dependent signals run. Synchronous event dispatch
+// and calls to `AbortController.prototype.abort()` remain allowed inside a
+// process `exit` handler. Listener return values are ignored; returned
 // thenables are not inspected, and returned native Promise rejections retain
 // ordinary `unhandledRejection` and `rejectionHandled` tracking.
 // Promise `then`, `catch`, and `finally` callback exceptions reject the returned

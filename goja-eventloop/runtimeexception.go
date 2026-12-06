@@ -69,6 +69,9 @@ func visitRuntimeErrors(err error, visit func(error) bool) bool {
 	case *goja.Exception, *goja.InterruptedError, *goja.StackOverflowError, *runtimeExceptionError:
 		return false
 	}
+	if runtimeExceptionCompletion(err) != nil {
+		return false
+	}
 	switch wrapped := err.(type) {
 	case interface{ Unwrap() []error }:
 		for _, child := range wrapped.Unwrap() {
@@ -94,6 +97,9 @@ func onlyRuntimeErrors(err error, match func(error) bool) bool {
 	}
 	switch err.(type) {
 	case *goja.Exception, *goja.InterruptedError, *goja.StackOverflowError, *runtimeExceptionError:
+		return false
+	}
+	if runtimeExceptionCompletion(err) != nil {
 		return false
 	}
 	switch wrapped := err.(type) {

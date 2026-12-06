@@ -370,3 +370,43 @@ func TestNativeForwardingJoinedUncatchableTakesPrecedence(t *testing.T) {
 		}
 	}
 }
+
+type opaqueUnwrappingTestError struct {
+	exception *goja.Exception
+	cause     error
+}
+
+func (e *opaqueUnwrappingTestError) Error() string { return "opaque wrapper" }
+func (e *opaqueUnwrappingTestError) Unwrap() error { return e.cause }
+func (e *opaqueUnwrappingTestError) As(target any) bool {
+	exception, ok := target.(**goja.Exception)
+	if ok {
+		*exception = e.exception
+	}
+	return ok
+}
+
+// An opaque error exposing a *goja.Exception via As must be treated as a leaf
+// completion even if it also implements Unwrap returning a control signal.
+func TestOpaqueExceptionWithUnwrapDoesNotExposeControlPayload(t *testing.T) {
+	a := newBoundAdapterForNode26Test(t)
+	vm := a.runtime
+	signal := processExitSignal{adapter: a, code: 7}
+	caught := vm.Try(func() { panic(vm.NewGoError(signal)) })
+	if caught == nil {
+		t.Fatal("expected caught exception")
+	}
+	wrapped := &opaqueUnwrappingTestError{exception: caught, cause: signal}
+	if onlyRuntimeErrors(wrapped, func(err error) bool {
+		s, ok := processExitCompletion(err)
+		return ok && s.adapter == a
+	}) {
+		t.Fatal("onlyRuntimeErrors unwrapped past an opaque JS exception into processExitSignal")
+	}
+	if a.ownProcessExit(wrapped) {
+		t.Fatal("ownProcessExit unwrapped past an opaque JS exception into processExitSignal")
+	}
+	if terminal, report := a.handleRuntimeControl(wrapped); terminal || report {
+		t.Fatalf("handleRuntimeControl = (%t, %t), want (false, false)", terminal, report)
+	}
+}

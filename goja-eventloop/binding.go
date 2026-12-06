@@ -142,11 +142,7 @@ func (a *Adapter) bindRetained(journal *installationJournal) error {
 	if err := journal.setGlobal("AbortController", abortControllerConstructor); err != nil {
 		return err
 	}
-	abortSignalValue := a.runtime.ToValue(a.abortSignalConstructor)
-	abortSignalObject, ok := abortSignalValue.(*goja.Object)
-	if !ok || abortSignalObject == nil {
-		return fmt.Errorf("failed to bind AbortSignal: constructor is not an object")
-	}
+	abortSignalObject := a.runtime.NewNativeConstructor(a.abortSignalConstructor, "AbortSignal", 0)
 	if err := journal.setGlobal("AbortSignal", abortSignalObject); err != nil {
 		return err
 	}

@@ -729,7 +729,24 @@ type asyncRunner struct {
 	vmCall     func(*vm, int)
 }
 
+func (ar *asyncRunner) finishStepOnAbrupt(recovered any, completed bool) {
+	if recovered == nil && completed {
+		return
+	}
+	suspended := ar.gen.ctx.iterStack
+	ar.gen.ctx = execCtx{}
+	ar.gen.returning = nil
+	if recovered != nil {
+		panicAfterNativeCleanup(recovered, func() { closeNativeIteratorStack(suspended) })
+	}
+	closeNativeIteratorStack(suspended)
+}
+
 func (ar *asyncRunner) onFulfilled(call FunctionCall) Value {
+	completed := false
+	// Registered before curAsyncRunner restoration so LIFO restores
+	// curAsyncRunner before any suspended native iterator stop can reenter.
+	defer func() { ar.finishStepOnAbrupt(recover(), completed) }()
 	previousRunner := ar.gen.vm.curAsyncRunner
 	ar.gen.vm.curAsyncRunner = ar
 	defer func() {
@@ -738,10 +755,13 @@ func (ar *asyncRunner) onFulfilled(call FunctionCall) Value {
 	arg := call.Argument(0)
 	res, resType, ex := ar.gen.next(arg)
 	_ = ar.step(res, resType == resultNormal, ex)
+	completed = true
 	return _undefined
 }
 
 func (ar *asyncRunner) onRejected(call FunctionCall) Value {
+	completed := false
+	defer func() { ar.finishStepOnAbrupt(recover(), completed) }()
 	previousRunner := ar.gen.vm.curAsyncRunner
 	ar.gen.vm.curAsyncRunner = ar
 	defer func() {
@@ -750,6 +770,7 @@ func (ar *asyncRunner) onRejected(call FunctionCall) Value {
 	reason := call.Argument(0)
 	res, resType, ex := ar.gen.nextThrow(reason)
 	_ = ar.step(res, resType == resultNormal, ex)
+	completed = true
 	return _undefined
 }
 
@@ -853,22 +874,31 @@ func (vm *vm) restoreExecutionFrame(frame vmExecutionFrame) {
 }
 
 // restoreOnAbrupt restores the caller's execution frame when a generator or
-// async body exits abruptly. Suspended generator state is cleared before the
-// frame restore so a runtime.Goexit from a native iterator stop can neither
-// erase a recovered panic nor leave stale state behind. A normal completion
-// (recovered == nil && completed) restores nothing.
+// async body exits abruptly. Any suspended iterator stack is detached before
+// clearing g.ctx so post-suspension exits (such as asyncRunner.start failing in
+// ar.step after await) cannot strand iterators that vm.suspend already moved
+// out of vm.iterStack. A normal completion (recovered == nil && completed)
+// restores nothing.
 func (g *generator) restoreOnAbrupt(frame vmExecutionFrame, recovered any, completed bool) {
 	if recovered == nil && completed {
 		return
 	}
 	// The VM's throw handler stops at the generator's own panic marker.
-	// Remove that marker and restore the caller before propagating it.
+	// Remove that marker and restore the caller before releasing resources.
+	suspended := g.ctx.iterStack
 	g.ctx = execCtx{}
 	g.returning = nil
-	if recovered != nil {
-		panicAfterNativeCleanup(recovered, func() { g.vm.restoreExecutionFrame(frame) })
+	cleanup := func() {
+		// Restore caller registers before any iterator stop can reenter;
+		// defer closing suspended records so they still drain if discardStacks
+		// inside restoreExecutionFrame calls runtime.Goexit.
+		defer closeNativeIteratorStack(suspended)
+		g.vm.restoreExecutionFrame(frame)
 	}
-	g.vm.restoreExecutionFrame(frame)
+	if recovered != nil {
+		panicAfterNativeCleanup(recovered, cleanup)
+	}
+	cleanup()
 }
 
 func (g *generator) storeLengths() {
@@ -1040,6 +1070,32 @@ func (g *generator) nextThrow(v interface{}) (Value, resultType, *Exception) {
 		return nil, resultNormal, ex
 	}
 
+	res, resType, ex := g.step()
+	completed = true
+	return res, resType, ex
+}
+
+func (g *generator) nextReturn(v Value) (Value, resultType, *Exception) {
+	g.returning = v
+	frame := g.vm.saveExecutionFrame()
+	completed := false
+	defer func() { g.restoreOnAbrupt(frame, recover(), completed) }()
+	ctx := g.enterNext()
+	// Deferred before enterNextFinallyFrame() and restoreStacks(): both may close iterators, i.e. run JS that can
+	// be interrupted.
+	defer g.leaveNext(ctx)
+	if !g.enterNextFinallyFrame() {
+		vm := g.vm
+		g.returning = nil
+		ex := vm.restoreStacks(g.iterStackLen, g.refStackLen)
+		if ex != nil {
+			completed = true
+			return nil, resultNormal, ex
+		}
+		vm.sp = vm.sb - 1
+		completed = true
+		return v, resultNormal, nil
+	}
 	res, resType, ex := g.step()
 	completed = true
 	return res, resType, ex
@@ -1298,12 +1354,19 @@ func (g *generatorObject) next(v Value) Value {
 	return ret
 }
 
+func (g *generatorObject) clearSuspended() {
+	g.delegated = nil
+	g.gen.ctx = execCtx{}
+	g.gen.returning = nil
+}
+
 func (g *generatorObject) throw(v Value) Value {
 	g.validate()
 	if g.state == genStateSuspendedStart {
 		g.state = genStateCompleted
 	}
 	if g.state == genStateCompleted {
+		g.clearSuspended()
 		panic(v)
 	}
 	completed := false
@@ -1343,6 +1406,7 @@ func (g *generatorObject) _return(v Value) Value {
 	}
 
 	if g.state == genStateCompleted {
+		g.clearSuspended()
 		return g.val.runtime.createIterResultObject(v, true)
 	}
 
@@ -1366,37 +1430,8 @@ func (g *generatorObject) _return(v Value) Value {
 		}
 	}
 
-	g.gen.returning = v
 	g.state = genStateExecuting
-	frame := g.gen.vm.saveExecutionFrame()
-	frameCompleted := false
-	defer func() { g.gen.restoreOnAbrupt(frame, recover(), frameCompleted) }()
-	ctx := g.gen.enterNext()
-	// Deferred before enterNextFinallyFrame() and restoreStacks(): both may close iterators, i.e. run JS that can
-	// be interrupted.
-	defer g.gen.leaveNext(ctx)
-	canContinue := g.gen.enterNextFinallyFrame()
-	if !canContinue {
-		vm := g.gen.vm
-		g.state = genStateCompleted
-
-		ex := vm.restoreStacks(g.gen.iterStackLen, g.gen.refStackLen)
-
-		if ex != nil {
-			panic(ex)
-		}
-
-		vm.sp = vm.sb - 1
-
-		ret := g.val.runtime.createIterResultObject(v, true)
-		frameCompleted = true
-		completed = true
-		return ret
-	}
-	res, done, ex := g.gen.step()
-
-	ret := g.step(res, done, ex)
-	frameCompleted = true
+	ret := g.step(g.gen.nextReturn(v))
 	completed = true
 	return ret
 }

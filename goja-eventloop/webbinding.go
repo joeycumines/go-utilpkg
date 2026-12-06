@@ -42,10 +42,13 @@ func lockWebConstructorPrototype(runtime *goja.Runtime, constructor *goja.Object
 }
 
 func defineWebMethod(runtime *goja.Runtime, target *goja.Object, name string, length int64, enumerable bool, callback func(goja.FunctionCall) goja.Value) error {
-	value := runtime.ToValue(callback)
-	if err := defineWebFunction(runtime, value, name, length, "define "+name+" method"); err != nil {
-		return err
+	if callback == nil {
+		return fmt.Errorf("define %s method: function is not an object", name)
 	}
+	if length < 0 {
+		return fmt.Errorf("define %s method: length %d must be non-negative", name, length)
+	}
+	value := runtime.NewNativeFunc(callback, name, int(length))
 	enumerableFlag := goja.FLAG_FALSE
 	if enumerable {
 		enumerableFlag = goja.FLAG_TRUE
@@ -57,16 +60,13 @@ func defineWebMethod(runtime *goja.Runtime, target *goja.Object, name string, le
 }
 
 func defineWebAccessor(runtime *goja.Runtime, target *goja.Object, name string, enumerable bool, getter func(goja.FunctionCall) goja.Value, setter func(goja.FunctionCall) goja.Value) error {
-	getterValue := runtime.ToValue(getter)
-	if err := defineWebFunction(runtime, getterValue, "get "+name, 0, "define "+name+" getter"); err != nil {
-		return err
+	if getter == nil {
+		return fmt.Errorf("define %s getter: function is not an object", name)
 	}
+	getterValue := runtime.NewNativeFunc(getter, "get "+name, 0)
 	var setterValue goja.Value
 	if setter != nil {
-		setterValue = runtime.ToValue(setter)
-		if err := defineWebFunction(runtime, setterValue, "set "+name, 1, "define "+name+" setter"); err != nil {
-			return err
-		}
+		setterValue = runtime.NewNativeFunc(setter, "set "+name, 1)
 	}
 	enumerableFlag := goja.FLAG_FALSE
 	if enumerable {

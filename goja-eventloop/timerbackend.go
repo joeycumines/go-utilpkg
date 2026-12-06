@@ -319,7 +319,7 @@ func (a *Adapter) runTimerBackendWake(wake *timerBackendWake) {
 		return nil
 	}); err != nil {
 		if !runtimeUncatchableCompletion(err) {
-			panic(err)
+			panic(wrapRuntimeExceptionError("convert timer expiry", err))
 		}
 		a.handleHostCallbackResult("timer.backend", err)
 		return

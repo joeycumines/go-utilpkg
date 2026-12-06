@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 )
@@ -587,15 +586,54 @@ func TestNativeIteratorSeq2ErrorPrecedesStopPanic(t *testing.T) {
 }
 
 // TestNativeIteratorNextResultPreservesPrimaryOnStopGoexit covers the
-// goIteratorState.nextResult path: a panic or error raised by the wrapped next
-// (a seq2 yielded error, or a value conversion failure) must stay primary even
-// when the source's stop calls runtime.Goexit while the pull coroutine is
-// still suspended, and a direct runtime.Goexit inside next must still release
-// the iterator registration.
+// goIteratorState.nextResult path across the VM boundary: a true native Go
+// panic from next stays primary even when the source's stop calls
+// runtime.Goexit, while catchable JS exceptions (seq2 yielded error, toValue
+// TypeError) let a stop Goexit propagate cleanly without running outer JS
+// unwind hooks mid-Goexit, and a direct runtime.Goexit inside next releases
+// the iterator registration and marks it done.
 func TestNativeIteratorNextResultPreservesPrimaryOnStopGoexit(t *testing.T) {
-	t.Run("seq2_error", func(t *testing.T) {
+	t.Run("native_panic_in_next", func(t *testing.T) {
 		rt := New()
 		stopped := 0
+		primary := errors.New("native next failure")
+		obj := rt.newGoIter(
+			func(Value) (Value, bool) { panic(primary) },
+			func() {
+				stopped++
+				runtime.Goexit()
+			},
+		)
+		i := obj.self.(*goIteratorObject)
+		if err := rt.Set("iterObj", obj); err != nil {
+			t.Fatal(err)
+		}
+		var recovered any
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer func() { recovered = recover() }()
+			_, _ = rt.RunString(`iterObj.next()`)
+		}()
+		<-done
+		if recovered != primary {
+			t.Fatalf("recovered=%v (%T), want primary native panic %v", recovered, recovered, primary)
+		}
+		if !i.done {
+			t.Error("iterator not marked done after native panic")
+		}
+		if stopped != 1 || len(rt.nativeIterators) != 0 {
+			t.Errorf("after native panic: stopped=%d iterators=%d", stopped, len(rt.nativeIterators))
+		}
+		assertPromiseBoundaryClean(t, rt)
+		if value, err := rt.RunString(`21 + 21`); err != nil || value.ToInteger() != 42 {
+			t.Errorf("native panic corrupted runtime reuse: value=%v err=%v", value, err)
+		}
+	})
+
+	t.Run("seq2_error_stop_goexit", func(t *testing.T) {
+		rt := New()
+		stopped, outerReturns := 0, 0
 		primary := errors.New("seq2 yielded failure")
 		src := func(yield func(int, error) bool) {
 			defer func() {
@@ -604,30 +642,45 @@ func TestNativeIteratorNextResultPreservesPrimaryOnStopGoexit(t *testing.T) {
 			}()
 			yield(1, primary)
 		}
-		i := rt.newGoIter(rt.wrapIterSeq2(reflect.ValueOf(src))).self.(*goIteratorObject)
-		// Drive nextResult directly: the recovered panic must be the primary
-		// error, not swallowed by the stop's Goexit.
+		obj := rt.newGoIter(rt.wrapIterSeq2(reflect.ValueOf(src)))
+		i := obj.self.(*goIteratorObject)
+		if err := rt.Set("iterObj", obj); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Set("onOuterReturn", func() { outerReturns++ }); err != nil {
+			t.Fatal(err)
+		}
+		returned := false
 		var recovered any
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			defer func() { recovered = recover() }()
-			i.nextResult(_undefined)
+			_, _ = rt.RunString(`
+				const outer = {
+					[Symbol.iterator]() {
+						return {
+							next() { return { value: 1, done: false }; },
+							return() { onOuterReturn(); return { value: undefined, done: true }; },
+						};
+					},
+				};
+				for (const o of outer) { iterObj.next(); }
+			`)
+			returned = true
 		}()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("seq2 error boundary did not finish")
+		<-done
+		if returned {
+			t.Error("stop runtime.Goexit was swallowed")
 		}
-		// A Go error yielded by a seq2 source is wrapped as a GoError object,
-		// which panics as the *Object itself; it must survive the stop's
-		// Goexit instead of being swallowed.
-		errObj, ok := recovered.(*Object)
-		if !ok {
-			t.Fatalf("recovered=%v (%T), want the GoError *Object for the seq2 error", recovered, recovered)
+		if recovered != nil {
+			t.Fatalf("recovered=%v (%T), want nil (clean Goexit propagation)", recovered, recovered)
 		}
-		if got := errObj.Get("message").String(); !strings.Contains(got, primary.Error()) {
-			t.Errorf("seq2 error message = %q, want it to contain %q", got, primary.Error())
+		if outerReturns != 0 {
+			t.Errorf("outer JS return() ran %d times mid-Goexit, want 0", outerReturns)
+		}
+		if !i.done {
+			t.Error("iterator not marked done after seq2 error + stop Goexit")
 		}
 		if stopped != 1 || len(rt.nativeIterators) != 0 {
 			t.Errorf("after seq2 error: stopped=%d iterators=%d", stopped, len(rt.nativeIterators))
@@ -638,10 +691,10 @@ func TestNativeIteratorNextResultPreservesPrimaryOnStopGoexit(t *testing.T) {
 		}
 	})
 
-	t.Run("to_value_type_error", func(t *testing.T) {
+	t.Run("to_value_type_error_stop_goexit", func(t *testing.T) {
 		rt := New()
 		foreign := New().NewObject()
-		stopped := 0
+		stopped, outerReturns := 0, 0
 		src := func(yield func(*Object) bool) {
 			defer func() {
 				stopped++
@@ -649,28 +702,45 @@ func TestNativeIteratorNextResultPreservesPrimaryOnStopGoexit(t *testing.T) {
 			}()
 			yield(foreign)
 		}
-		i := rt.newGoIter(rt.wrapIterSeq(reflect.ValueOf(src))).self.(*goIteratorObject)
+		obj := rt.newGoIter(rt.wrapIterSeq(reflect.ValueOf(src)))
+		i := obj.self.(*goIteratorObject)
+		if err := rt.Set("iterObj", obj); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Set("onOuterReturn", func() { outerReturns++ }); err != nil {
+			t.Fatal(err)
+		}
+		returned := false
 		var recovered any
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			defer func() { recovered = recover() }()
-			i.nextResult(_undefined)
+			_, _ = rt.RunString(`
+				const outer = {
+					[Symbol.iterator]() {
+						return {
+							next() { return { value: 1, done: false }; },
+							return() { onOuterReturn(); return { value: undefined, done: true }; },
+						};
+					},
+				};
+				for (const o of outer) { iterObj.next(); }
+			`)
+			returned = true
 		}()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("toValue error boundary did not finish")
+		<-done
+		if returned {
+			t.Error("stop runtime.Goexit was swallowed")
 		}
-		// A cross-runtime *Object panics with r.NewTypeError, which is a
-		// *Object error value; it must survive the stop's Goexit instead of
-		// being swallowed.
-		errObj, ok := recovered.(*Object)
-		if !ok {
-			t.Fatalf("toValue error = %v (%T), want the TypeError *Object", recovered, recovered)
+		if recovered != nil {
+			t.Fatalf("recovered=%v (%T), want nil (clean Goexit propagation)", recovered, recovered)
 		}
-		if got := errObj.Get("message").String(); !strings.Contains(got, "Illegal runtime transition") {
-			t.Errorf("toValue error message = %q, want an Illegal runtime transition TypeError", got)
+		if outerReturns != 0 {
+			t.Errorf("outer JS return() ran %d times mid-Goexit, want 0", outerReturns)
+		}
+		if !i.done {
+			t.Error("iterator not marked done after toValue error + stop Goexit")
 		}
 		if stopped != 1 || len(rt.nativeIterators) != 0 {
 			t.Errorf("after toValue error: stopped=%d iterators=%d", stopped, len(rt.nativeIterators))
@@ -688,24 +758,31 @@ func TestNativeIteratorNextResultPreservesPrimaryOnStopGoexit(t *testing.T) {
 			started++
 			runtime.Goexit()
 		}
-		i := rt.newGoIter(rt.wrapIterSeq(reflect.ValueOf(src))).self.(*goIteratorObject)
+		obj := rt.newGoIter(rt.wrapIterSeq(reflect.ValueOf(src)))
+		i := obj.self.(*goIteratorObject)
+		if err := rt.Set("iterObj", obj); err != nil {
+			t.Fatal(err)
+		}
 		returned := false
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			i.nextResult(_undefined)
+			_, _ = rt.RunString(`iterObj.next()`)
 			returned = true
 		}()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("direct Goexit boundary did not finish")
-		}
+		<-done
 		if returned {
 			t.Error("direct runtime.Goexit inside iterator next was swallowed")
 		}
+		if !i.done {
+			t.Error("iterator not marked done after direct Goexit")
+		}
 		if started != 1 || len(rt.nativeIterators) != 0 || rt.nativeCallDepth != 0 {
 			t.Errorf("after direct Goexit: started=%d iterators=%d native calls=%d", started, len(rt.nativeIterators), rt.nativeCallDepth)
+		}
+		if rt.vm.sp != 0 || len(rt.vm.callStack) != 0 || len(rt.vm.tryStack) != 0 || len(rt.vm.iterStack) != 0 {
+			t.Errorf("dirty VM after direct Goexit: sp=%d callStack=%d tryStack=%d iterStack=%d",
+				rt.vm.sp, len(rt.vm.callStack), len(rt.vm.tryStack), len(rt.vm.iterStack))
 		}
 		assertPromiseBoundaryClean(t, rt)
 		if value, err := rt.RunString(`21 + 21`); err != nil || value.ToInteger() != 42 {

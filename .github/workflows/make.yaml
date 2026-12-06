@@ -87,6 +87,8 @@ jobs:
 
       - name: Verify declared Node.js profile
         if: ${{ runner.os == 'Linux' && !cancelled() }}
+        env:
+          GOJA_EVENTLOOP_ORACLE_GOWORK: ${{ github.ref == 'refs/heads/main' && 'off' || 'auto' }}
         run: ${{ env.make_command }} goja-eventloop-oracle-run
 
       - name: Upload test coverage

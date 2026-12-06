@@ -111,6 +111,8 @@ func (vm *vm) resume(ctx *execCtx) {
 	vm.tryStack = append(vm.tryStack, ctx.tryStack...)
 	vm.iterStack = append(vm.iterStack, ctx.iterStack...)
 	vm.refStack = append(vm.refStack, ctx.refStack...)
+	// Ownership of suspended stacks has transferred back to the VM.
+	*ctx = execCtx{}
 }
 
 type iterStackItem struct {
@@ -1093,13 +1095,24 @@ func (vm *vm) discardStacks(iterLen, refLen uint32) {
 }
 
 func (vm *vm) restoreStacks(iterLen, refLen uint32) (ex *Exception) {
+	completed := false
 	// Restore other stacks. A native panic from a return callback must stay
 	// primary even if discarding the remaining iterators calls runtime.Goexit.
+	// Keeping entries on iterStack until completion ensures an iterator whose
+	// JS return threw is still released natively if an outer return exits
+	// abruptly, while already-completed returnIter calls cleared nativeStop.
 	defer func() {
 		if x := recover(); x != nil {
 			panicAfterNativeCleanup(x, func() { vm.discardStacks(iterLen, refLen) })
 		}
-		vm.discardStacks(iterLen, refLen)
+		if !completed {
+			vm.discardStacks(iterLen, refLen)
+			return
+		}
+		clear(vm.refStack[refLen:])
+		vm.refStack = vm.refStack[:refLen]
+		clear(vm.iterStack[iterLen:])
+		vm.iterStack = vm.iterStack[:iterLen]
 	}()
 	for i := len(vm.iterStack) - 1; i >= int(iterLen); i-- {
 		if iter := vm.iterStack[i].iter; iter != nil {
@@ -1110,9 +1123,8 @@ func (vm *vm) restoreStacks(iterLen, refLen uint32) (ex *Exception) {
 				ex = ex1
 			}
 		}
-		// A return callback may have reallocated iterStack.
-		vm.iterStack[i] = iterStackItem{}
 	}
+	completed = true
 	return
 }
 

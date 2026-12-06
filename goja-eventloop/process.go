@@ -145,11 +145,13 @@ func (a *Adapter) bindProcess(processObj *goja.Object) error {
 		return nil
 	}
 	processAccessor := func(name string, length int64, callback func(goja.FunctionCall) goja.Value) (goja.Value, error) {
-		value := a.runtime.ToValue(callback)
-		if err := defineWebFunction(a.runtime, value, name, length, "define process."+name); err != nil {
-			return nil, err
+		if callback == nil {
+			return nil, fmt.Errorf("define process.%s: function is not an object", name)
 		}
-		return value, nil
+		if length < 0 {
+			return nil, fmt.Errorf("define process.%s: length %d must be non-negative", name, length)
+		}
+		return a.runtime.NewNativeFunc(callback, name, int(length)), nil
 	}
 	processFunction := func(name string, length int64, callback func(goja.FunctionCall) goja.Value) (goja.Value, error) {
 		value, err := a.ordinaryFunction(callback)
@@ -231,16 +233,9 @@ func (a *Adapter) bindProcess(processObj *goja.Object) error {
 		return wrapRuntimeError("bind process: set EventEmitter prototype inheritance", err)
 	}
 
-	processConstructorValue := a.runtime.ToValue(func(call goja.ConstructorCall) *goja.Object {
+	processConstructor := a.runtime.NewNativeConstructor(func(call goja.ConstructorCall) *goja.Object {
 		return call.This
-	})
-	processConstructor, ok := processConstructorValue.(*goja.Object)
-	if !ok || processConstructor == nil {
-		return fmt.Errorf("bind process: process constructor is not an object")
-	}
-	if err := defineWebFunction(a.runtime, processConstructor, "process", 0, "define process constructor"); err != nil {
-		return err
-	}
+	}, "process", 0)
 	processPrototype, ok := processConstructor.Get("prototype").(*goja.Object)
 	if !ok || processPrototype == nil {
 		return fmt.Errorf("bind process: process prototype is not an object")
