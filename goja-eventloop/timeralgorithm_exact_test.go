@@ -553,13 +553,13 @@ func TestNodeTimerSelectionConsumesPriorYield(t *testing.T) {
 }
 
 func TestNodeFutureTimerWakeResumesHandledDirectThrowCheckpoint(t *testing.T) {
-	got := runAutoExitProcessScript(t, `
+	got := runTimerCheckpointScript(t, 1, `
 		globalThis.events = [];
 		process.on("uncaughtException", function() { events.push("u"); });
 		setTimeout(function() {
 			events.push("t0");
 			process.nextTick(function() { events.push("n"); });
-			Promise.resolve().then(function() { events.push("p"); });
+			Promise.resolve().then(function() { events.push("p"); advanceTimerClock(20); });
 			throw new Error("direct");
 		}, 1);
 		setTimeout(function() { events.push("peer"); }, 20);
@@ -570,7 +570,7 @@ func TestNodeFutureTimerWakeResumesHandledDirectThrowCheckpoint(t *testing.T) {
 }
 
 func TestNodeFutureTimerWakeResumesHandledTickThrowCheckpoint(t *testing.T) {
-	got := runAutoExitProcessScript(t, `
+	got := runTimerCheckpointScript(t, 1, `
 		globalThis.events = [];
 		process.on("uncaughtException", function() { events.push("u"); });
 		setTimeout(function() {
@@ -580,7 +580,7 @@ func TestNodeFutureTimerWakeResumesHandledTickThrowCheckpoint(t *testing.T) {
 				throw new Error("tick");
 			});
 			process.nextTick(function() { events.push("n2"); });
-			Promise.resolve().then(function() { events.push("p"); });
+			Promise.resolve().then(function() { events.push("p"); advanceTimerClock(20); });
 		}, 1);
 		setTimeout(function() { events.push("peer"); }, 20);
 	`)
@@ -589,7 +589,7 @@ func TestNodeFutureTimerWakeResumesHandledTickThrowCheckpoint(t *testing.T) {
 	}
 }
 
-func TestNodeTimerAlgorithmThrowCheckpointsBeforeRetry(t *testing.T) {
+func TestNodeTimerAlgorithmThrowRetriesBeforeCheckpoint(t *testing.T) {
 	got := runAutoExitProcessScript(t, `
 		globalThis.events = [];
 		process.on("uncaughtException", function() {
@@ -611,7 +611,7 @@ func TestNodeTimerAlgorithmThrowCheckpointsBeforeRetry(t *testing.T) {
 			set: function(value) { expiry = value; },
 		});
 	`)
-	if want := "get1,u,n,p,get2,callback"; got != want {
+	if want := "get1,u,get2,callback,n,p"; got != want {
 		t.Fatalf("timer algorithm retry checkpoint = %q, want %q", got, want)
 	}
 }

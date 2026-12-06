@@ -3302,7 +3302,8 @@ func TestPromiseResolveNonPromise(t *testing.T) {
 func TestPromiseTry(t *testing.T) {
 	const SCRIPT = `
 	var p = Promise.resolve(1);
-	assert.sameValue(Promise.try(function () { return p; }), p, "returned promise is passed through");
+	var returned = Promise.try(function () { return p; });
+	assert.sameValue(returned, p, "returned promise is passed through");
 
 	var called = false;
 	var Ctor = function () { throw new Test262Error(); };

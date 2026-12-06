@@ -30,39 +30,15 @@ func (a *Adapter) callHostCallback(name string, fn goja.Callable, this goja.Valu
 }
 
 func (a *Adapter) callHostCallbackGated(name string, fn goja.Callable, this goja.Value, allowAfterExit bool, args ...goja.Value) bool {
-	if a.exiting.Load() && !allowAfterExit {
+	if a.hostAborted() || a.exiting.Load() && !allowAfterExit {
 		return false
 	}
 	_, err := fn(this, args...)
-	err = wrapRuntimeExceptionError("invoke "+name, err)
 	return a.handleHostCallbackResult(name, err)
 }
 
 func (a *Adapter) handleHostCallbackResult(name string, err error) bool {
-	if err == nil {
-		return false
-	}
-	if _, ok := processExitCode(err); ok {
-		a.runtime.ClearInterrupt()
-		return false
-	}
 	return a.handleHostCallbackError(name, err, "uncaughtException")
-}
-
-func processExitCode(err error) (int, bool) {
-	if err == nil {
-		return 0, false
-	}
-	// A raw Goja exception may implement Unwrap by reading its runtime-owned
-	// thrown object. Detect it before errors.As can traverse that method while
-	// looking for the native process-exit sentinel.
-	if _, ok := errors.AsType[*goja.Exception](err); ok {
-		return 0, false
-	}
-	if signal, ok := errors.AsType[processExitSignal](err); ok {
-		return signal.code, true
-	}
-	return 0, false
 }
 
 func (a *Adapter) parseProcessExitCode(value goja.Value) (int, bool) {
@@ -219,6 +195,12 @@ func (a *Adapter) handleHostCallbackError(name string, err error, origin string)
 	if err == nil {
 		return false
 	}
+	if terminal, report := a.handleRuntimeControl(err); terminal {
+		if report {
+			a.reportHostCallbackError(name, err)
+		}
+		return false
+	}
 	err = wrapRuntimeExceptionError("invoke "+name, err)
 	if origin == "" {
 		origin = "uncaughtException"
@@ -228,6 +210,11 @@ func (a *Adapter) handleHostCallbackError(name string, err error, origin string)
 	case uncaughtHandled:
 		return true
 	case uncaughtTerminal:
+		if a.hostAborted() {
+			// Abort may interrupt diagnostic dispatch after the original failure.
+			// Suppress the cancellation, but keep that failure observable.
+			a.reportHostCallbackError(name, err)
+		}
 		return false
 	}
 	a.reportHostCallbackError(name, err)
@@ -239,8 +226,15 @@ func (a *Adapter) errorValue(err error) goja.Value {
 	if err == nil {
 		return goja.Undefined()
 	}
-	if exception, ok := errors.AsType[*goja.Exception](err); ok {
-		return exception.Value()
+	var value goja.Value
+	visitRuntimeErrors(err, func(err error) bool {
+		if exception := runtimeExceptionCompletion(err); exception != nil {
+			value = exception.Value()
+		}
+		return value != nil
+	})
+	if value != nil {
+		return value
 	}
 	return a.runtime.NewGoError(err)
 }
@@ -269,7 +263,7 @@ func (a *Adapter) reportHostCallbackError(name string, err error) {
 }
 
 func (a *Adapter) requestFatalExit() {
-	if a == nil || a.loop == nil {
+	if a == nil || a.loop == nil || a.hostAborted() {
 		return
 	}
 	a.emitExit(1, true)
@@ -281,7 +275,7 @@ func (a *Adapter) requestFatalExit() {
 }
 
 func (a *Adapter) requestFatalAbort(code int) {
-	if a == nil || a.loop == nil {
+	if a == nil || a.loop == nil || a.hostAborted() {
 		return
 	}
 	if code == 0 {
@@ -333,7 +327,7 @@ func (a *Adapter) ExitCode() (code int, ok bool) {
 }
 
 func (a *Adapter) emitExit(code int, storeExitCode bool) {
-	if a == nil || !a.exitEmitted.CompareAndSwap(false, true) {
+	if a == nil || a.hostAborted() || !a.exitEmitted.CompareAndSwap(false, true) {
 		return
 	}
 	if storeExitCode {
@@ -347,7 +341,7 @@ func (a *Adapter) emitExit(code int, storeExitCode bool) {
 }
 
 func (a *Adapter) requestProcessExit(code int, storeExitCode bool) {
-	if a == nil || a.loop == nil {
+	if a == nil || a.loop == nil || a.hostAborted() {
 		return
 	}
 	// Node's explicit process.exit path first publishes exitCode, then writes
@@ -372,7 +366,7 @@ func (a *Adapter) requestProcessExit(code int, storeExitCode bool) {
 }
 
 func (a *Adapter) handleQuiescence() bool {
-	if a == nil {
+	if a == nil || a.hostAborted() {
 		return false
 	}
 	if a.exiting.Load() {
@@ -406,6 +400,9 @@ func (a *Adapter) emitProcess(event string, args ...goja.Value) bool {
 }
 
 func (a *Adapter) emitProcessOutcome(event string, args ...goja.Value) processEmitOutcome {
+	if a.hostAborted() {
+		return processEmitOutcome{terminal: true}
+	}
 	if a == nil || a.runtime == nil || a.processObj == nil {
 		return processEmitOutcome{}
 	}
@@ -415,21 +412,25 @@ func (a *Adapter) emitProcessOutcome(event string, args ...goja.Value) processEm
 
 	var (
 		result      goja.Value
-		err         error
 		notCallable bool
 	)
-	if exception := a.runtime.Try(func() {
+	err := a.runHostOperation(func() error {
 		emit, callable := goja.AssertFunction(a.processObj.Get("emit"))
 		if !callable {
 			notCallable = true
-			return
+			return nil
 		}
+		var err error
 		result, err = emit(a.processObj, callArgs...)
-	}); exception != nil {
-		err = wrapRuntimeException("emit process event", exception)
-	} else {
-		err = wrapRuntimeError("emit process event", err)
+		return err
+	})
+	if terminal, report := a.handleRuntimeControl(err); terminal {
+		if report {
+			a.reportHostCallbackError("process."+event, err)
+		}
+		return processEmitOutcome{emitted: true, terminal: true}
 	}
+	err = wrapRuntimeError("emit process event", err)
 	if notCallable {
 		err := errors.New("process.emit is not a function")
 		a.abortProcessEmitter(event, err)
@@ -437,10 +438,6 @@ func (a *Adapter) emitProcessOutcome(event string, args ...goja.Value) processEm
 	}
 	if err == nil {
 		return processEmitOutcome{emitted: result != nil && result.ToBoolean()}
-	}
-	if _, ok := processExitCode(err); ok {
-		a.runtime.ClearInterrupt()
-		return processEmitOutcome{emitted: true, terminal: true}
 	}
 	if event == "exit" || event == "uncaughtException" || event == "uncaughtExceptionMonitor" {
 		a.abortProcessEmitter(event, err)

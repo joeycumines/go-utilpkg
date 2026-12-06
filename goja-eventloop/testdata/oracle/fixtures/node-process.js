@@ -153,6 +153,22 @@ function nodeProcess() {
       function() { process.emit(callType); },
     );
 
+    const monitorReceiver = {
+      emit: process.emit,
+      _events: new Proxy(Object.create(null), {
+        get(target, key) {
+          if (typeof key === "symbol" && key.description === "events.errorMonitor") return a;
+          if (key === "error") return b;
+        },
+      }),
+    };
+    const monitorIteratorCalls = observe(
+      Array.prototype,
+      Symbol.iterator,
+      undefined,
+      function() { Reflect.apply(process.emit, monitorReceiver, ["error", 7]); },
+    );
+
     return {
       pushCalls: pushCalls,
       popCalls: popCalls,
@@ -161,9 +177,66 @@ function nodeProcess() {
       callCalls: callCalls,
       listenerCalls: listenerCalls,
       callRemaining: process.listenerCount(callType),
+      monitorIteratorCalls: monitorIteratorCalls,
     };
   }
   const directOperations = directPrototypeOperations();
+
+  function removalAndOnceSemantics() {
+    const exactType = Symbol("oracle-exact-removal");
+    function first() {}
+    function matched() {}
+    process.on(exactType, first);
+    process.on(exactType, matched);
+    let getterCalls = 0;
+    Object.defineProperty(matched, "listener", {
+      get() { getterCalls++; throw new Error("unexpected listener getter"); },
+    });
+    let removalError = null;
+    try { process.off(exactType, matched); }
+    catch (error) { removalError = error.message; }
+
+    const onceType = Symbol("oracle-once-removal");
+    let removed;
+    function observeRemoval(type, listener) {
+      if (type === onceType) removed = listener;
+    }
+    process.on("removeListener", observeRemoval);
+    process.on(onceType, first);
+    function original() {}
+    process.once(onceType, original);
+    const wrapper = process._events[onceType][1];
+    process.off(onceType, wrapper);
+    process.off("removeListener", observeRemoval);
+
+    const noopType = Symbol("oracle-noop-removal");
+    let clonedOnNoop = false;
+    let peerCalls = 0;
+    process.on(noopType, function emittingListener() {
+      const before = process._events[noopType];
+      process.off(noopType, function unregistered() {});
+      clonedOnNoop = process._events[noopType] !== before;
+    });
+    process.on(noopType, function peer() { peerCalls++; });
+    process.emit(noopType);
+
+    const zeroType = Symbol("oracle-zero-argument-once");
+    let onceCalls = 0;
+    function onceTarget() { onceCalls++; }
+    onceTarget.call = null;
+    process.once(zeroType, onceTarget);
+    let onceError = null;
+    try { process.emit(zeroType); }
+    catch (error) { onceError = error.name; }
+
+    return {
+      exact: [removalError, getterCalls, process.listenerCount(exactType), process._events[exactType] === first],
+      wrapper: [removed === wrapper, removed === original],
+      noop: [clonedOnNoop, peerCalls, process.listenerCount(noopType)],
+      zero: [onceError, onceCalls, process.listenerCount(zeroType)],
+    };
+  }
+  const removalAndOnce = removalAndOnceSemantics();
   const eventMethods = [
     "on", "addListener", "once", "off", "removeListener", "emit",
     "listenerCount",
@@ -307,6 +380,7 @@ function nodeProcess() {
     explicitExitSetter: explicitExitSetter,
     identities: identities,
     directPrototypeOperations: directOperations,
+    removalAndOnceSemantics: removalAndOnce,
     methodDepths: methodDepths,
     processPrototypeChain: processPrototypeChain,
     exitCodeDescriptor: exitCodeShape,

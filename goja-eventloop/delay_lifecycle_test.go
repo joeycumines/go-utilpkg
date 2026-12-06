@@ -258,9 +258,7 @@ func TestDelaySettlementClaimOrdering(t *testing.T) {
 		if !adapter.finishDelay(state, false, goja.Undefined()) {
 			t.Fatal("expiry did not claim delay")
 		}
-		if states := adapter.takeDelayStates(); len(states) != 0 {
-			t.Fatalf("cleanup collected %d settled delays", len(states))
-		}
+		adapter.settleTerminalDelays()
 		if calls != 1 || adapter.delayHead != nil || state.linked || state.resolve != nil || state.reject != nil {
 			t.Fatalf("settled state = calls:%d head:%p state:%+v", calls, adapter.delayHead, state)
 		}
@@ -270,11 +268,7 @@ func TestDelaySettlementClaimOrdering(t *testing.T) {
 		calls := 0
 		state := newState(&calls)
 		adapter.registerDelay(state)
-		states := adapter.takeDelayStates()
-		if len(states) != 1 || states[0] != state {
-			t.Fatalf("cleanup states = %#v", states)
-		}
-		adapter.settleClaimedDelay(state, false, goja.Undefined())
+		adapter.settleTerminalDelays()
 		if adapter.finishDelay(state, true, errors.New("stale")) {
 			t.Fatal("stale expiry claimed cleaned delay")
 		}

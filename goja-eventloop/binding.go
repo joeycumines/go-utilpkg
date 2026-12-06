@@ -142,11 +142,7 @@ func (a *Adapter) bindRetained(journal *installationJournal) error {
 	if err := journal.setGlobal("AbortController", abortControllerConstructor); err != nil {
 		return err
 	}
-	abortSignalValue := a.runtime.ToValue(a.abortSignalConstructor)
-	abortSignalObject, ok := abortSignalValue.(*goja.Object)
-	if !ok || abortSignalObject == nil {
-		return fmt.Errorf("failed to bind AbortSignal: constructor is not an object")
-	}
+	abortSignalObject := a.runtime.NewNativeConstructor(a.abortSignalConstructor, "AbortSignal", 0)
 	if err := journal.setGlobal("AbortSignal", abortSignalObject); err != nil {
 		return err
 	}
@@ -274,6 +270,9 @@ func (a *Adapter) bindRetained(journal *installationJournal) error {
 	if err := journal.verifyOwnProperties(eventConstructor, []string{"NONE", "CAPTURING_PHASE", "AT_TARGET", "BUBBLING_PHASE"}); err != nil {
 		return fmt.Errorf("failed to verify Event constructor: %w", err)
 	}
+	if err := abortSignalObject.SetPrototype(eventTargetConstructor); err != nil {
+		return fmt.Errorf("failed to bind AbortSignal constructor inheritance: %w", err)
+	}
 	if abortSignalPrototype != nil {
 		if err := abortSignalPrototype.SetPrototype(eventTargetPrototype); err != nil {
 			return fmt.Errorf("failed to bind AbortSignal prototype inheritance: %w", err)
@@ -282,6 +281,9 @@ func (a *Adapter) bindRetained(journal *installationJournal) error {
 	customEventConstructor, err := a.nonCallableWebConstructor(a.customEventConstructor, "CustomEvent")
 	if err != nil {
 		return err
+	}
+	if err := customEventConstructor.SetPrototype(eventConstructor); err != nil {
+		return fmt.Errorf("failed to bind CustomEvent constructor inheritance: %w", err)
 	}
 	if err := journal.setGlobal("CustomEvent", customEventConstructor); err != nil {
 		return err
@@ -389,24 +391,13 @@ func (a *Adapter) bindRetained(journal *installationJournal) error {
 	}
 
 	preparedPromise := a.runtime.NewObject()
-	promiseProperties := []string{"all", "race", "allSettled", "any"}
-	for _, name := range []string{"withResolvers", "try"} {
-		value := journal.promise.Get(name)
-		if _, ok := goja.AssertFunction(value); ok {
-			if err := preparedPromise.DefineDataProperty(name, value, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE); err != nil {
-				return wrapRuntimeError("prepare native Promise."+name, err)
-			}
-			continue
-		}
-		promiseProperties = append(promiseProperties, name)
-	}
 	if err := a.bindNativePromiseExtensions(preparedPromise); err != nil {
 		return err
 	}
 	if err := verifyCallableProperties(preparedPromise, promisePropertyNames); err != nil {
 		return fmt.Errorf("failed to prepare native Promise extensions: %w", err)
 	}
-	if err := journal.prepareDataProperties(journal.promise, preparedPromise, promiseProperties); err != nil {
+	if err := journal.prepareDataProperties(journal.promise, preparedPromise, promisePropertyNames); err != nil {
 		return fmt.Errorf("failed to prepare native Promise extensions: %w", err)
 	}
 	return nil

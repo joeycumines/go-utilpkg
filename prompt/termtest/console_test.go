@@ -16,6 +16,8 @@ import (
 )
 
 // newTestConsole creates a Console for the helper process using the new API.
+// The helper may write before the caller's first Snapshot call, so startup
+// output must be awaited from the zero Snapshot (the start of the output).
 func newTestConsole(t *testing.T, args []string, opts ...ConsoleOption) (*Console, error) {
 	t.Helper()
 
@@ -44,7 +46,7 @@ func TestConsole_NewTest(t *testing.T) {
 			t.Fatalf("newTestConsole: %v", err)
 		}
 		defer func() { _ = cp.Close() }()
-		snap := cp.Snapshot()
+		snap := Snapshot{}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		err = cp.Await(ctx, snap, Contains("ready"))
@@ -104,7 +106,7 @@ func TestConsole_NewTest(t *testing.T) {
 		}
 		defer func() { _ = cp.Close() }()
 
-		snap := cp.Snapshot()
+		snap := Snapshot{}
 		_, err = cp.WriteString("pwd\n")
 		if err != nil {
 			t.Fatalf("WriteString: %v", err)
@@ -136,7 +138,7 @@ func TestConsole_Interaction(t *testing.T) {
 		t.Fatalf("newTestConsole: %v", err)
 	}
 	defer func() { _ = cp.Close() }()
-	snap := cp.Snapshot()
+	snap := Snapshot{}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	err = cp.Await(ctx, snap, Contains("Interactive mode ready"))
@@ -198,7 +200,7 @@ func TestConsole_ExpectSince_ExpectNew(t *testing.T) {
 		t.Fatalf("newTestConsole: %v", err)
 	}
 	defer func() { _ = cp.Close() }()
-	snap := cp.Snapshot()
+	snap := Snapshot{}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	err = cp.Await(ctx, snap, Contains("Interactive mode ready"))
@@ -368,7 +370,7 @@ func TestConsole_OutputManagement(t *testing.T) {
 		t.Fatalf("newTestConsole: %v", err)
 	}
 	defer func() { _ = cp.Close() }()
-	snap := cp.Snapshot()
+	snap := Snapshot{}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	err = cp.Await(ctx, snap, Contains("line 2"))
@@ -428,7 +430,7 @@ func TestConsole_Await_EdgeCases(t *testing.T) {
 	defer func() { _ = cp.Close() }()
 
 	// Wait for boot
-	if err := cp.Await(context.Background(), cp.Snapshot(), Contains("Interactive mode ready")); err != nil {
+	if err := cp.Await(context.Background(), Snapshot{}, Contains("Interactive mode ready")); err != nil {
 		t.Fatalf("Await boot: %v", err)
 	}
 
@@ -622,7 +624,7 @@ func TestConsole_WaitIdle(t *testing.T) {
 		t.Cleanup(func() {
 			_ = console.Close()
 		})
-		if err := console.Await(context.Background(), console.Snapshot(), Contains("Interactive mode ready")); err != nil {
+		if err := console.Await(context.Background(), Snapshot{}, Contains("Interactive mode ready")); err != nil {
 			t.Fatalf("Await boot: %v", err)
 		}
 		return console

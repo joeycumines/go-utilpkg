@@ -2,6 +2,7 @@ package gojaeventloop
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	goeventloop "github.com/joeycumines/go-eventloop"
@@ -216,6 +217,91 @@ func TestAdapterBindPreflightPreservesConflicts(t *testing.T) {
 			}
 			replacement.fail()
 		})
+	}
+}
+
+func TestAdapterBindPreflightRejectsNonconfigurablePromiseExtensions(t *testing.T) {
+	for _, name := range []string{"try", "withResolvers"} {
+		for _, kind := range []string{"callable", "accessor"} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				loop, err := goeventloop.New()
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = loop.Close() })
+				runtime := goja.New()
+				installConformingHostSingletons(t, runtime)
+				adapter, err := New(loop, runtime)
+				if err != nil {
+					t.Fatal(err)
+				}
+				global := runtime.GlobalObject()
+				promise := runtime.Get("Promise").ToObject(runtime)
+				symbol := runtime.Get("Symbol").ToObject(runtime)
+				var callableCalls, accessorCalls int
+				callable := runtime.ToValue(func(goja.FunctionCall) goja.Value {
+					callableCalls++
+					panic(runtime.NewTypeError("preinstalled Promise method invoked"))
+				})
+				if kind == "callable" {
+					err = promise.DefineDataProperty(name, callable, goja.FLAG_TRUE, goja.FLAG_FALSE, goja.FLAG_FALSE)
+				} else {
+					accessor := runtime.ToValue(func(goja.FunctionCall) goja.Value {
+						accessorCalls++
+						panic(runtime.NewTypeError("preinstalled Promise accessor invoked"))
+					})
+					err = promise.DefineAccessorProperty(name, accessor, accessor, goja.FLAG_FALSE, goja.FLAG_FALSE)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				// Keep the Promise property as the only conflict: an earlier
+				// non-configurable console/global would never reach this preflight.
+				globalBefore := make(map[string]observedDescriptor, len(retainedGlobalSurface))
+				for _, spec := range retainedGlobalSurface {
+					globalBefore[spec.name] = observeDescriptor(t, runtime, global, spec.name)
+				}
+				promiseBefore := make(map[string]observedDescriptor, len(promisePropertyNames))
+				for _, property := range promisePropertyNames {
+					promiseBefore[property] = observeDescriptor(t, runtime, promise, property)
+				}
+				disposeBefore := observeDescriptor(t, runtime, symbol, "dispose")
+
+				err = adapter.Bind()
+				if err == nil || !strings.Contains(err.Error(), `property "`+name+`" is not configurable`) {
+					t.Fatalf("Bind error = %v, want the non-configurable Promise.%s conflict", err, name)
+				}
+				if callableCalls != 0 || accessorCalls != 0 {
+					t.Fatalf("Bind invoked preinstalled Promise code: callable=%d accessor=%d", callableCalls, accessorCalls)
+				}
+				if runtime.GlobalObject() != global || runtime.Get("Promise") != promise || runtime.Get("Symbol") != symbol {
+					t.Fatal("failed Bind replaced an intrinsic installation target")
+				}
+				for _, spec := range retainedGlobalSurface {
+					assertDescriptor(t, runtime, global, spec.name, globalBefore[spec.name])
+				}
+				for _, property := range promisePropertyNames {
+					assertDescriptor(t, runtime, promise, property, promiseBefore[property])
+				}
+				assertDescriptor(t, runtime, symbol, "dispose", disposeBefore)
+				if adapter.js != nil || adapter.state() != adapterStateFailed || adapter.claimed() ||
+					adapter.OwnsRuntime(runtime) || adapter.OwnsLoop(loop) {
+					t.Fatal("failed Bind retained a publication, state, or ownership claim")
+				}
+				if err := adapter.Submit(func(*goja.Runtime) {}); !errors.Is(err, ErrAdapterFailed) {
+					t.Fatalf("Submit error = %v, want ErrAdapterFailed", err)
+				}
+				replacement, err := New(loop, runtime)
+				if err != nil {
+					t.Fatalf("reclaim runtime and loop after failed Bind: %v", err)
+				}
+				replacement.fail()
+				if _, err := goeventloop.BindJS(loop, nil, nil); err != nil {
+					t.Fatalf("failed Bind published a loop JS integration: %v", err)
+				}
+			})
+		}
 	}
 }
 

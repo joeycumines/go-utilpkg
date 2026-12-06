@@ -85,13 +85,19 @@ func TestAdapter_Promise_ExecutorThrows(t *testing.T) {
 		t.Fatalf("Failed to run JavaScript: %v", err)
 	}
 
-	go loop.Run(ctx)
+	runDone := make(chan struct{})
+	go func() {
+		_ = loop.Run(ctx)
+		close(runDone)
+	}()
 
 	select {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatal("Timeout waiting for catch handler")
 	}
+	_ = loop.Shutdown(ctx)
+	<-runDone
 
 	caught := rt.Get("caught")
 	if !caught.ToBoolean() {
@@ -139,13 +145,19 @@ func TestAdapter_Thenable_Resolution(t *testing.T) {
 		t.Fatalf("Failed to run JavaScript: %v", err)
 	}
 
-	go loop.Run(ctx)
+	runDone := make(chan struct{})
+	go func() {
+		_ = loop.Run(ctx)
+		close(runDone)
+	}()
 
 	select {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatal("Timeout waiting for thenable resolution")
 	}
+	_ = loop.Shutdown(ctx)
+	<-runDone
 
 	result := rt.Get("result")
 	if result.ToInteger() != 42 {
@@ -193,13 +205,19 @@ func TestAdapter_Thenable_Rejection(t *testing.T) {
 		t.Fatalf("Failed to run JavaScript: %v", err)
 	}
 
-	go loop.Run(ctx)
+	runDone := make(chan struct{})
+	go func() {
+		_ = loop.Run(ctx)
+		close(runDone)
+	}()
 
 	select {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatal("Timeout waiting for thenable rejection")
 	}
+	_ = loop.Shutdown(ctx)
+	<-runDone
 
 	caught := rt.Get("caught")
 	if caught.Export() != "thenable rejection" {
@@ -247,13 +265,19 @@ func TestAdapter_Thenable_ThenThrows(t *testing.T) {
 		t.Fatalf("Failed to run JavaScript: %v", err)
 	}
 
-	go loop.Run(ctx)
+	runDone := make(chan struct{})
+	go func() {
+		_ = loop.Run(ctx)
+		close(runDone)
+	}()
 
 	select {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatal("Timeout waiting for catch")
 	}
+	_ = loop.Shutdown(ctx)
+	<-runDone
 
 	caught := rt.Get("caught")
 	if !caught.ToBoolean() {
@@ -296,13 +320,19 @@ func TestAdapter_ErrorConversion_JSError(t *testing.T) {
 		t.Fatalf("Failed to run JavaScript: %v", err)
 	}
 
-	go loop.Run(ctx)
+	runDone := make(chan struct{})
+	go func() {
+		_ = loop.Run(ctx)
+		close(runDone)
+	}()
 
 	select {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatal("Timeout")
 	}
+	_ = loop.Shutdown(ctx)
+	<-runDone
 
 	caught := rt.Get("caught")
 	if caught.Export() != "js error" {
@@ -348,13 +378,19 @@ func TestAdapter_ErrorConversion_AggregateError(t *testing.T) {
 		t.Fatalf("Failed to run JavaScript: %v", err)
 	}
 
-	go loop.Run(ctx)
+	runDone := make(chan struct{})
+	go func() {
+		_ = loop.Run(ctx)
+		close(runDone)
+	}()
 
 	select {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatal("Timeout")
 	}
+	_ = loop.Shutdown(ctx)
+	<-runDone
 
 	caught := rt.Get("caught")
 	t.Logf("Caught AggregateError: %v", caught.Export())
@@ -557,13 +593,19 @@ func TestAdapter_gojaFuncToHandler_NilHandler(t *testing.T) {
 		t.Fatalf("Failed to run JavaScript: %v", err)
 	}
 
-	go loop.Run(ctx)
+	runDone := make(chan struct{})
+	go func() {
+		_ = loop.Run(ctx)
+		close(runDone)
+	}()
 
 	select {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatal("Timeout")
 	}
+	_ = loop.Shutdown(ctx)
+	<-runDone
 
 	result := rt.Get("result")
 	if result.ToInteger() != 42 {
@@ -607,13 +649,19 @@ func TestAdapter_gojaFuncToHandler_NonFunction(t *testing.T) {
 		t.Fatalf("Failed to run JavaScript: %v", err)
 	}
 
-	go loop.Run(ctx)
+	runDone := make(chan struct{})
+	go func() {
+		_ = loop.Run(ctx)
+		close(runDone)
+	}()
 
 	select {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatal("Timeout")
 	}
+	_ = loop.Shutdown(ctx)
+	<-runDone
 
 	result := rt.Get("result")
 	if result.ToInteger() != 42 {
@@ -691,13 +739,19 @@ func TestAdapter_gojaVoidFuncToHandler_NilHandler(t *testing.T) {
 		t.Fatalf("Failed to run JavaScript: %v", err)
 	}
 
-	go loop.Run(ctx)
+	runDone := make(chan struct{})
+	go func() {
+		_ = loop.Run(ctx)
+		close(runDone)
+	}()
 
 	select {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatal("Timeout")
 	}
+	_ = loop.Shutdown(ctx)
+	<-runDone
 
 	result := rt.Get("result")
 	if result.ToInteger() != 42 {

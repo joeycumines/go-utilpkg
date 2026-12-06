@@ -26,6 +26,71 @@ func newNodePromiseRuntime(t *testing.T) *goja.Runtime {
 	return runtime
 }
 
+func TestNodePromiseBindingReplacesExistingStaticMethods(t *testing.T) {
+	for _, test := range []struct{ name, setup string }{
+		{name: "native"},
+		{name: "absent", setup: `delete Promise.try; delete Promise.withResolvers;`},
+		{name: "callable", setup: `
+			Promise.try = Promise.withResolvers = function () {
+				promiseBindingCalls++;
+				throw new Error("preinstalled Promise method called");
+			};
+		`},
+		{name: "accessor", setup: `
+			for (const name of ["try", "withResolvers"]) {
+				Object.defineProperty(Promise, name, {
+					configurable: true,
+					get() {
+						promiseBindingCalls++;
+						throw new Error("preinstalled Promise getter called");
+					},
+				});
+			}
+		`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			loop, err := goeventloop.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = loop.Close() })
+			runtime := goja.New()
+			constructor := runtime.Get("Promise").ToObject(runtime)
+			prototype, resolve, reject := constructor.Get("prototype"), constructor.Get("resolve"), constructor.Get("reject")
+			if _, err := runtime.RunString(`globalThis.promiseBindingCalls = 0;` + test.setup); err != nil {
+				t.Fatal(err)
+			}
+			adapter, err := New(loop, runtime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := adapter.Bind(); err != nil {
+				t.Fatalf("Bind: %v", err)
+			}
+			if runtime.Get("Promise") != constructor || constructor.Get("prototype") != prototype ||
+				constructor.Get("resolve") != resolve || constructor.Get("reject") != reject {
+				t.Fatal("Bind replaced native Promise identities")
+			}
+			value, err := runtime.RunString(`
+				(() => {
+					const source = Promise.resolve(42);
+					const result = Promise.try(() => source);
+					const deferred = Promise.withResolvers();
+					return [result !== source, result instanceof Promise,
+						deferred.promise instanceof Promise, typeof deferred.resolve,
+						typeof deferred.reject, promiseBindingCalls].join(",");
+				})()
+			`)
+			if err != nil {
+				t.Fatalf("RunString: %v", err)
+			}
+			if got, want := value.String(), "true,true,true,function,function,0"; got != want {
+				t.Fatalf("bound Promise behavior = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestNodePromiseStaticGenericCallbackShapes(t *testing.T) {
 	runtime := newNodePromiseRuntime(t)
 

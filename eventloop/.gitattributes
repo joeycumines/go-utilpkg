@@ -1,0 +1,5 @@
+# Tournament provenance authenticates the exact checked-out bytes of eventloop
+# sources, registries, and archived history (SHA-256 over file contents). Every
+# blob is committed with LF endings, so checkout must not convert them on any
+# platform (for example, Windows core.autocrlf=true).
+* text=auto eol=lf

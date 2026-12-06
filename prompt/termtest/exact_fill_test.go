@@ -28,10 +28,10 @@ func TestExactFill_PTY(t *testing.T) {
 	executor := func(string) {}
 
 	// Custom prompt with a fixed prefix
+	snap := h.Console().Snapshot()
 	h.RunPrompt(executor, prompt.WithPrefix("> ")) // prefix length 2
 
 	// Wait for prompt to appear
-	snap := h.Console().Snapshot()
 	if err := h.Console().Await(ctx, snap, Contains("> ")); err != nil {
 		t.Fatalf("Await prompt: %v", err)
 	}

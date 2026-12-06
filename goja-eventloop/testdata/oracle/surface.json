@@ -220,7 +220,7 @@
     {
       "id": "node-timers",
       "file": "fixtures/node-timers.js",
-      "sha256": "4b43208ce1625f4c4d93dcef49dcc9a67325c717ada9347a0627eb691e558772",
+      "sha256": "ef6e2e128a82cd3262f30c25bdabe20a4543a36d45c4f1015bb1c587bf643156",
       "class": "node",
       "comparison": "node-exact",
       "role": "semantic",
@@ -244,7 +244,7 @@
     {
       "id": "node-process",
       "file": "fixtures/node-process.js",
-      "sha256": "a161e80f4afe12b9fff0b365451b3e106f9cd610b1f7414fc025bd24cd5e8a0d",
+      "sha256": "26aeb7e072eb6de756aebb58e0bdaeb289738c45f1108e031d098c0062d9799c",
       "class": "node",
       "comparison": "node-exact",
       "role": "semantic",

@@ -20,6 +20,7 @@ type timerBackendWake struct {
 	readyOnce sync.Once
 	refed     bool
 	fired     bool
+	dead      bool
 }
 
 func newTimerBackendWake(deadline time.Time, refed bool) *timerBackendWake {
@@ -53,6 +54,7 @@ type timerBackendTestHooks struct {
 	afterAbortRemoval         func()
 	afterCleanupRegistration  func()
 	performanceNow            func() float64
+	scheduleControlTimer      func(delay time.Duration, refed bool, fn func()) (goeventloop.TimerID, error)
 }
 
 type timerBackendReservation struct {
@@ -85,8 +87,9 @@ func timerBackendDuration(msecs float64) time.Duration {
 	return time.Duration(math.Trunc(msecs)) * time.Millisecond
 }
 
-// setTimerBackendRef mirrors binding.toggleTimerRef. JavaScript owns the signed
-// Int32 reference count and calls this method only on its zero transitions.
+// setTimerBackendRef mirrors the native handle's reference bit. JavaScript
+// toggles it on reference-count zero transitions; a completed timer pass sets
+// it from the sign of the returned expiry.
 func (a *Adapter) setTimerBackendRef(refed bool) {
 	if a == nil {
 		return
@@ -151,10 +154,10 @@ func (a *Adapter) reserveTimerBackend(delay time.Duration) timerBackendReservati
 	if a.exiting.Load() {
 		return timerBackendReservation{}
 	}
+	// JavaScript timer lists select the deadline. Each native scheduling
+	// request replaces the carrier, even when reentrant expiry conversion
+	// has installed an earlier wake in the meantime.
 	predecessor := a.timerBackendWake
-	if predecessor != nil && !deadline.Before(predecessor.deadline) {
-		return timerBackendReservation{}
-	}
 	wake := newTimerBackendWake(deadline, a.timeoutBackendRefed)
 	a.timerBackendWake = wake
 	return timerBackendReservation{wake: wake, predecessor: predecessor}
@@ -176,25 +179,38 @@ func (a *Adapter) publishTimerBackend(reservation timerBackendReservation) error
 	}
 
 	delay := max(time.Until(wake.deadline), 0)
-	schedule := a.loop.ScheduleControlTimer
-	if !wake.refed {
-		schedule = a.loop.ScheduleControlTimerUnrefed
-	}
-	id, err := schedule(delay, func() {
+	callback := func() {
 		wake.wait()
 		a.runTimerBackendWake(wake)
-	})
+	}
+	var (
+		id  goeventloop.TimerID
+		err error
+	)
+	if hooks := a.timerBackendHooks; hooks != nil && hooks.scheduleControlTimer != nil {
+		id, err = hooks.scheduleControlTimer(delay, wake.refed, callback)
+	} else if wake.refed {
+		id, err = a.loop.ScheduleControlTimer(delay, callback)
+	} else {
+		id, err = a.loop.ScheduleControlTimerUnrefed(delay, callback)
+	}
 	if err != nil {
 		wake.release()
+		var restored *timerBackendWake
 		a.timersMu.Lock()
+		wake.dead = true
 		if a.timerBackendWake == wake {
-			if a.exiting.Load() || reservation.predecessor != nil && reservation.predecessor.fired {
+			if a.exiting.Load() || reservation.predecessor == nil || reservation.predecessor.fired || reservation.predecessor.dead {
 				a.timerBackendWake = nil
 			} else {
 				a.timerBackendWake = reservation.predecessor
+				restored = reservation.predecessor
 			}
 		}
 		a.timersMu.Unlock()
+		if restored != nil {
+			a.syncTimerBackendRefReported(restored)
+		}
 		return err
 	}
 	if hooks := a.timerBackendHooks; hooks != nil && hooks.afterNativeSchedule != nil {
@@ -204,8 +220,15 @@ func (a *Adapter) publishTimerBackend(reservation timerBackendReservation) error
 	a.timersMu.Lock()
 	exiting := a.exiting.Load()
 	published := !exiting && a.timerBackendWake == wake
+	var predecessorID goeventloop.TimerID
 	if published {
 		wake.id = id
+		if reservation.predecessor != nil {
+			reservation.predecessor.dead = true
+			predecessorID = reservation.predecessor.id
+		}
+	} else {
+		wake.dead = true
 	}
 	a.timersMu.Unlock()
 	wake.release()
@@ -221,8 +244,8 @@ func (a *Adapter) publishTimerBackend(reservation timerBackendReservation) error
 	if hooks := a.timerBackendHooks; hooks != nil && hooks.afterSuccessorPublication != nil {
 		hooks.afterSuccessorPublication()
 	}
-	if predecessor := reservation.predecessor; predecessor != nil && predecessor.id != 0 {
-		if cancelErr := a.loop.CancelTimer(predecessor.id); cancelErr != nil && !timerBackendBenign(cancelErr) {
+	if predecessorID != 0 {
+		if cancelErr := a.loop.CancelTimer(predecessorID); cancelErr != nil && !timerBackendBenign(cancelErr) {
 			a.reportHostCallbackError("timer.backend.cancel", cancelErr)
 		}
 	}
@@ -242,6 +265,7 @@ func (a *Adapter) claimTimerBackendWake(wake *timerBackendWake) bool {
 	a.timersMu.Lock()
 	defer a.timersMu.Unlock()
 	wake.fired = true
+	wake.dead = true
 	if a.timerBackendWake != wake || a.exiting.Load() {
 		return false
 	}
@@ -260,48 +284,73 @@ func (a *Adapter) runTimerBackendWake(wake *timerBackendWake) {
 		return
 	}
 
-	var expiry float64
 	now := a.timerBackendNow()
-	for !a.exiting.Load() {
-		result, err := a.timerProcessor(goja.Undefined(), a.runtime.ToValue(now))
-		if err != nil {
-			if a.handleHostCallbackResult("timer.backend", err) {
-				if checkpointErr := a.loop.ResumeMicrotaskCheckpoint(); checkpointErr != nil &&
-					!timerBackendBenign(checkpointErr) {
-					a.reportHostCallbackError("timer.backend.checkpoint", checkpointErr)
-				}
-			}
-			continue
+	var result goja.Value
+	for {
+		var err error
+		result, err = a.timerProcessor(goja.Undefined(), a.runtime.ToValue(now))
+		if err == nil {
+			break
 		}
-		expiry = result.ToFloat()
-		break
+		if !a.handleHostCallbackResult("timer.backend", err) || a.exiting.Load() {
+			return
+		}
+		// A handled selection error resumes this timer pass with the same
+		// time, before checkpoints, immediates, or auto-exit can intervene,
+		// matching Node's RunTimers loop. Terminal requests publish loop state
+		// independently of the owner; observe them here so a persistently
+		// throwing accessor cannot keep Shutdown or Close waiting forever.
+		state := a.loop.State()
+		if state == goeventloop.StateTerminating || state == goeventloop.StateTerminated {
+			return
+		}
 	}
 	if a.exiting.Load() {
 		return
 	}
 
-	if expiry == 0 {
-		a.retireTimerBackendCarrier()
-	} else {
-		a.timersMu.Lock()
-		a.timeoutBackendRefed = expiry > 0
-		current := a.timerBackendWake
-		a.timersMu.Unlock()
-		a.syncTimerBackendRefReported(current)
-
-		reservation := a.reserveTimerBackend(timerBackendDuration(max(math.Abs(expiry)-a.timerBackendNow(), 1)))
-		if hooks := a.timerBackendHooks; hooks != nil && hooks.afterWakeReservation != nil {
-			hooks.afterWakeReservation()
+	// Node converts the returned expiry outside its timer-selection retry
+	// loop. Preserve that boundary: ordinary conversion failures retain the
+	// native callback-panic contract, while uncatchable VM completions follow
+	// the same host control policy as the timer processor itself.
+	var expiry int64
+	if err := a.runHostOperation(func() error {
+		expiry = result.ToInteger()
+		return nil
+	}); err != nil {
+		if !runtimeUncatchableCompletion(err) {
+			panic(wrapRuntimeExceptionError("convert timer expiry", err))
 		}
-		if err := a.publishTimerBackend(reservation); err != nil && !timerBackendBenign(err) {
-			a.reportHostCallbackError("timer.backend", err)
+		a.handleHostCallbackResult("timer.backend", err)
+		return
+	}
+	// Node unrefs a zero expiry without stopping the handle. Conversion may
+	// have scheduled a new timer, which must remain runnable while other work
+	// keeps the loop alive. ToInteger also maps NaN and fractions below one to
+	// zero, matching V8's IntegerValue conversion.
+	a.setTimerBackendRef(expiry > 0)
+	if expiry != 0 {
+		delayMs := math.Abs(float64(expiry)) - a.timerBackendNow()
+		if delayMs < 1 {
+			delayMs = 1
 		}
+		a.rescheduleTimerBackend(delayMs)
 	}
 	if a.exiting.Load() {
 		return
 	}
 	if err := a.loop.ResumeMicrotaskCheckpoint(); err != nil && !timerBackendBenign(err) {
 		a.reportHostCallbackError("timer.checkpoint", err)
+	}
+}
+
+func (a *Adapter) rescheduleTimerBackend(msecs float64) {
+	reservation := a.reserveTimerBackend(timerBackendDuration(msecs))
+	if hooks := a.timerBackendHooks; hooks != nil && hooks.afterWakeReservation != nil {
+		hooks.afterWakeReservation()
+	}
+	if err := a.publishTimerBackend(reservation); err != nil && !timerBackendBenign(err) {
+		a.reportHostCallbackError("timer.backend", err)
 	}
 }
 
@@ -312,13 +361,18 @@ func (a *Adapter) retireTimerBackendCarrier() {
 	a.timersMu.Lock()
 	wake := a.timerBackendWake
 	a.timerBackendWake = nil
+	var id goeventloop.TimerID
+	if wake != nil {
+		wake.dead = true
+		id = wake.id
+	}
 	a.timersMu.Unlock()
 	if wake == nil {
 		return
 	}
 	wake.release()
-	if wake.id != 0 {
-		_ = a.loop.CancelTimer(wake.id)
+	if id != 0 {
+		_ = a.loop.CancelTimer(id)
 	}
 }
 

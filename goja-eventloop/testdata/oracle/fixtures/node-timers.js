@@ -17,6 +17,93 @@ async function nodeTimers() {
     }
   }
 
+  // This probe requires an otherwise idle process. Run it before cases that
+  // deliberately manipulate native timer reference accounting.
+  const handledSelectionUnref = await new Promise(function (resolve) {
+    const events = [];
+    const handle = setTimeout(function () { events.push("timer"); }, 1);
+    const start = handle._idleStart;
+    Object.defineProperty(handle, "_idleStart", {
+      configurable: true,
+      get: function () { throw new Error("timer selection"); },
+    });
+    function uncaught() {
+      process.off("uncaughtException", uncaught);
+      events.push("uncaught");
+      Object.defineProperty(handle, "_idleStart", {
+        value: start, writable: true, configurable: true,
+      });
+      handle.unref();
+    }
+    function beforeExit() {
+      process.off("beforeExit", beforeExit);
+      clearTimeout(handle);
+      resolve(events.slice());
+    }
+    process.on("uncaughtException", uncaught);
+    process.on("beforeExit", beforeExit);
+  });
+
+  // Keep the process alive through immediates until the replacement actually
+  // fires. This tests the zero-expiry native unref without a timing race;
+  // losing the replacement fails the enclosing fixture's deadline.
+  const expiryConversionReentry = await new Promise(function (resolve) {
+    const events = [];
+    let coercions = 0;
+    let keepAlive = setImmediate(function again() {
+      keepAlive = setImmediate(again);
+    });
+    const handle = setTimeout(function () { events.push("original"); }, 1);
+    handle._idlePrev.expiry = {
+      [Symbol.toPrimitive]: function () {
+        if (++coercions !== 2) return 1e12;
+        events.push("convert");
+        clearTimeout(handle);
+        setTimeout(function () {
+          events.push("replacement");
+          clearImmediate(keepAlive);
+          resolve({ events: events, coercions: coercions });
+        }, 1);
+        return NaN;
+      },
+    };
+  });
+
+  const handledCallbackCheckpoints = [];
+  for (const kind of ["direct", "tick"]) {
+    for (const peerDelay of [1, 20]) {
+      handledCallbackCheckpoints.push(await new Promise(function (resolve) {
+        const events = [];
+        function uncaught() { events.push("u"); }
+        process.on("uncaughtException", uncaught);
+        const first = setTimeout(function () {
+          events.push("t0");
+          if (kind === "tick") process.nextTick(function () {
+            events.push("n0");
+            throw new Error("tick");
+          });
+          process.nextTick(function () { events.push("n"); });
+          Promise.resolve().then(function () { events.push("p"); });
+          if (kind === "direct") throw new Error("direct");
+        }, 1);
+        const firstList = first._idlePrev;
+        const peer = setTimeout(function () {
+          events.push("peer");
+          setImmediate(function () {
+            process.off("uncaughtException", uncaught);
+            resolve(events);
+          });
+        }, peerDelay);
+        // The public timer/list fields make both lists due at the first
+        // native wake without waiting for a particular wall-clock interval.
+        // Equal list expiries preserve their existing insertion order.
+        first._idleStart = peer._idleStart = -1e12;
+        firstList.expiry = 0;
+        if (peerDelay !== 1) peer._idlePrev.expiry = 0;
+      }));
+    }
+  }
+
   const immediateSubclassNativeLiveness = await new Promise(function (resolve) {
     const events = [];
     let leaked;
@@ -851,6 +938,59 @@ async function nodeTimers() {
     }, 80);
   });
 
+  const handledSelectionCheckpoint = await new Promise(function (resolve) {
+    const events = [];
+    const handle = setTimeout(function () { events.push("timer"); }, 1);
+    const start = handle._idleStart;
+    Object.defineProperty(handle, "_idleStart", {
+      configurable: true,
+      get: function () { throw new Error("timer selection"); },
+    });
+    function uncaught() {
+      process.off("uncaughtException", uncaught);
+      events.push("uncaught");
+      Object.defineProperty(handle, "_idleStart", {
+        value: start, writable: true, configurable: true,
+      });
+      process.nextTick(function () { events.push("tick"); });
+      queueMicrotask(function () { events.push("microtask"); });
+      setImmediate(function () {
+        events.push("immediate");
+        clearTimeout(handle);
+        resolve(events.slice());
+      });
+    }
+    process.on("uncaughtException", uncaught);
+  });
+
+  const handledSelectionExpiry = await new Promise(function (resolve) {
+    const events = [];
+    const handle = setTimeout(function () { events.push("callback"); }, 1);
+    const list = handle._idlePrev;
+    let reads = 0;
+    let expiry = list.expiry;
+    Object.defineProperty(list, "expiry", {
+      configurable: true,
+      get: function () {
+        events.push("get" + (++reads));
+        if (reads === 1) throw new Error("expiry");
+        return expiry;
+      },
+      set: function (value) { expiry = value; },
+    });
+    function uncaught() {
+      process.off("uncaughtException", uncaught);
+      events.push("uncaught");
+      process.nextTick(function () { events.push("tick"); });
+      Promise.resolve().then(function () { events.push("promise"); });
+      setImmediate(function () {
+        clearTimeout(handle);
+        resolve(events.slice());
+      });
+    }
+    process.on("uncaughtException", uncaught);
+  });
+
   const postListCheckpoint = await new Promise(function (resolve) {
     const events = [];
     let sentinel;
@@ -869,19 +1009,22 @@ async function nodeTimers() {
 
   const nextPeerDiffCheckpoint = await new Promise(function (resolve) {
     const events = [];
+    function record(event) {
+      events.push(event);
+      if (events.length === 2) resolve(events);
+    }
     let second;
     setImmediate(function () {
-      setTimeout(function () {
+      const first = setTimeout(function () {
         process.nextTick(function () {
           second.refresh();
-          setImmediate(function () { events.push("i"); });
+          setImmediate(function () { record("i"); });
         });
       }, 1);
-      second = setTimeout(function () { events.push("second"); }, 1);
-      setTimeout(function () {
-        events.push("keep");
-        resolve(events);
-      }, 20);
+      second = setTimeout(function () { record("second"); }, 1);
+      // Both peers must be due in the same timer pass. Registration can cross
+      // a clock tick, which would legitimately defer the second before ticks.
+      second._idleStart = first._idleStart;
     });
   });
 
@@ -1134,6 +1277,11 @@ async function nodeTimers() {
     callbackOwnCall: callbackOwnCall,
     handledThrowListGeneration: handledThrowListGeneration,
     handledThrowFixedNow: handledThrowFixedNow,
+    handledSelectionCheckpoint: handledSelectionCheckpoint,
+    handledSelectionUnref: handledSelectionUnref,
+    expiryConversionReentry: expiryConversionReentry,
+    handledCallbackCheckpoints: handledCallbackCheckpoints,
+    handledSelectionExpiry: handledSelectionExpiry,
     postListCheckpoint: postListCheckpoint,
     nextPeerDiffCheckpoint: nextPeerDiffCheckpoint,
     boundaryCarrier: boundaryCarrier,

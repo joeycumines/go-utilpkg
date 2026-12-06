@@ -257,8 +257,9 @@ func (a *Adapter) Done() <-chan struct{} {
 // access the runtime or its values concurrently. Submit panics if fn is nil or
 // the receiver is nil, zero, or a copied Adapter. Mutable lifecycle failures are
 // returned as errors. A JavaScript exception raised by a direct Goja operation
-// in fn is reported through the adapter's uncaught-exception boundary; native
-// Go panics retain the event loop callback-panic contract.
+// in fn is reported through the adapter's uncaught-exception boundary. Host
+// abort and process.exit completions follow the same control path as JavaScript
+// callbacks; native Go panics and runtime.Goexit retain the event loop contract.
 func (a *Adapter) Submit(fn func(*goja.Runtime)) error {
 	if fn == nil {
 		panic("goja-eventloop: submit callback must not be nil")
@@ -276,10 +277,18 @@ func (a *Adapter) Submit(fn func(*goja.Runtime)) error {
 	if a.state() != adapterStateBound || !a.claimed() {
 		return ErrAdapterInvalid
 	}
+	if a.hostAborted() {
+		return goeventloop.ErrLoopTerminated
+	}
 	err := a.loop.Submit(func() {
-		if exception := a.runtime.Try(func() { fn(a.runtime) }); exception != nil {
-			a.handleHostCallbackError("Adapter.Submit", exception, "uncaughtException")
+		if a.hostAborted() {
+			return
 		}
+		err := a.runHostOperation(func() error {
+			fn(a.runtime)
+			return nil
+		})
+		a.handleHostCallbackResult("Adapter.Submit", err)
 	})
 	runtime.KeepAlive(a)
 	return err

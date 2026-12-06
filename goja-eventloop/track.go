@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"weak"
 
 	goeventloop "github.com/joeycumines/go-eventloop"
 	"github.com/joeycumines/goja"
@@ -13,14 +14,27 @@ import (
 // trackedBridge registers one pending [Adapter.TrackPromise] settlement so
 // terminateCleanup can dispose it on the drain owner if the worker's own
 // settlement could not be admitted (terminal drain rejects foreign Submit).
-// Exactly one side disposes: removal from pendingBridges is the admission
-// ticket, so worker and sweep cannot both act. The claimed flag provides a
-// synchronous ticket so duplicate Settle calls fail fast with
-// ErrLoopTerminated without enqueuing a second owner callback, while the
-// entry remains sweep-visible if Submit is rejected.
+// The claimed flag admits one worker settlement. The Promise's native
+// settlement observer retains this entry until the Promise actually settles,
+// including while it adopts a thenable; a rejected Submit remains sweep-visible.
+// The registry holds only a weak reference, so an abandoned adopted Promise
+// and this entry can be collected together without changing rejection handling.
 type trackedBridge struct {
 	settle  func()
 	claimed bool
+}
+
+type trackedBridgeCleanup struct {
+	adapter weak.Pointer[Adapter]
+	bridge  weak.Pointer[trackedBridge]
+}
+
+func cleanupTrackedBridgeRegistration(token trackedBridgeCleanup) {
+	if a := token.adapter.Value(); a != nil {
+		a.bridgesMu.Lock()
+		delete(a.pendingBridges, token.bridge)
+		a.bridgesMu.Unlock()
+	}
 }
 
 // TrackedSettlement settles the promise returned by [Adapter.TrackPromise].
@@ -46,11 +60,13 @@ type TrackedSettlement interface {
 // Lifecycle guarantees (intent explicit):
 //   - Liveness: in-flight work contributes to Loop.Alive, so auto-exit cannot commit while run executes.
 //   - Graceful Shutdown (Loop.Shutdown) waits for run via promisifyWg; if run finishes before the terminal gate closes its settlement is admitted and the promise settles normally.
-//   - If run finishes after the loop stopped admitting submissions, the adapter's terminal cleanup disposes the promise on the drain owner with an ErrLoopTerminated GoError — awaiting JS observes rejection, never an eternally pending promise, for graceful paths.
+//   - If run finishes after the loop stopped admitting submissions, terminal cleanup rejects its still-unresolved native promise with an ErrLoopTerminated GoError on the drain owner.
+//   - A successful native resolution may adopt a pending thenable. It remains weakly registered until actual fulfillment or rejection, without adding a JS reaction or marking rejection handled. Ordinary loop shutdown preserves JavaScript's irrevocable adoption semantics; Abort permanently ends JavaScript and rejects any still-pending tracked promise, including an adopted result.
 //   - Immediate Close is hard-kill and does NOT wait for claimed workers (Loop.Close claim boundary). If Submit is rejected (terminal), the bridge remains in the map and the sweep disposes it on the drain owner; no reinsert or off-owner settlement is needed. Hard Close may still strand if the worker never calls Settle — stranded is defined behavior for hard Close; callers requiring observation must use Shutdown or Promise.race with AbortSignal.
 //   - Context fast-path: if ctx is already canceled before admission, TrackPromise returns an immediately rejected promise without allocating a bridge, goroutine, or detached context — intent is immediate rejection, not wasted liveness.
 //
 // Context propagation: ctx (nil selects context.Background) is checked before admission for fast-path, otherwise a detached view is passed to Loop.Promisify to avoid stranded on pre-canceled ctx while still delegating the original ctx to run for cancellation observation.
+// After Abort, new work is refused with an immediately rejected ErrLoopTerminated promise.
 //
 // Ownership: TrackPromise must be called by the runtime owner while the adapter is bound — same contract as [Adapter.NewPromise]; violations panic.
 // A nil run panics per ADR-003 (static contract violation). Runtime failures of fn surface as rejections; they are not errors, because the caller's contract is the promise itself.
@@ -66,6 +82,13 @@ func (a *Adapter) TrackPromise(ctx context.Context, run func(ctx context.Context
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if a.hostAborted() {
+		nativePromise, _, rawReject := a.runtime.NewPromise()
+		if err := rawReject(a.runtime.NewGoError(goeventloop.ErrLoopTerminated)); err != nil {
+			a.reportPromiseJobError(wrapRuntimeError("reject tracked promise", err))
+		}
+		return a.runtime.ToValue(nativePromise)
 	}
 	if err := ctx.Err(); err != nil {
 		nativePromise, _, rawReject := a.runtime.NewPromise()
@@ -95,6 +118,7 @@ func (a *Adapter) TrackPromise(ctx context.Context, run func(ctx context.Context
 		}
 	}}
 	a.addTrackedBridge(entry)
+	nativePromise.ObserveSettlement(func() { a.removeTrackedBridge(entry) })
 
 	future := a.loop.Promisify(detached, func(_ context.Context) (any, error) {
 		defer func() {
@@ -107,7 +131,7 @@ func (a *Adapter) TrackPromise(ctx context.Context, run func(ctx context.Context
 				stack := captureWorkerStack()
 				if err := a.submitTrackedSettlement(entry, true, func(rt *goja.Runtime) any {
 					return rt.NewGoError(fmt.Errorf("goja-eventloop: TrackPromise callback panicked: %v\n%s", recovered, stack))
-				}, rawResolve, rawReject); err != nil {
+				}, nativePromise, rawResolve, rawReject); err != nil {
 					// Submit rejected (terminal) — bridge remains in pendingBridges for sweep to dispose.
 				}
 			}
@@ -115,7 +139,7 @@ func (a *Adapter) TrackPromise(ctx context.Context, run func(ctx context.Context
 		run(ctx, trackedSettlement{
 			adapter: a,
 			settle: func(rejected bool, produce func(*goja.Runtime) any) error {
-				return a.submitTrackedSettlement(entry, rejected, produce, rawResolve, rawReject)
+				return a.submitTrackedSettlement(entry, rejected, produce, nativePromise, rawResolve, rawReject)
 			},
 		})
 		return nil, nil
@@ -200,8 +224,8 @@ func (a *Adapter) Promisify(ctx context.Context, fn func(ctx context.Context) (a
 }
 
 // trackedSettlement is the TrackedSettlement handed to TrackPromise callers.
-// Its claim funnels through removeTrackedBridge so that exactly one of
-// {worker settle, terminal sweep} disposes each promise. Settlement reuses
+// Its claim admits one worker result while actual Promise settlement or the
+// terminal sweep removes the registry entry. Settlement reuses
 // runPromiseSettlement for owner-side conversion, panic canonicalization,
 // and error reporting — identical semantics to Adapter.NewPromise settlers.
 type trackedSettlement struct {
@@ -220,7 +244,7 @@ func (t trackedSettlement) Settle(rejected bool, produce func(rt *goja.Runtime) 
 func (a *Adapter) claimTrackedBridge(entry *trackedBridge) bool {
 	a.bridgesMu.Lock()
 	defer a.bridgesMu.Unlock()
-	if _, ok := a.pendingBridges[entry]; !ok {
+	if _, ok := a.pendingBridges[weak.Make(entry)]; !ok {
 		return false
 	}
 	if entry.claimed {
@@ -233,17 +257,21 @@ func (a *Adapter) claimTrackedBridge(entry *trackedBridge) bool {
 // submitTrackedSettlement owns the claim-and-submit boundary for every
 // TrackPromise disposition. A synchronous claim (claimTrackedBridge) ensures
 // duplicate Settle calls fail fast with ErrLoopTerminated. The value-conversion
-// callback then runs on the runtime owner under the final removal ticket
-// (removeTrackedBridge), so the worker side and the terminal sweep contend
-// exactly once. When rejecting==false, an untyped-nil product fulfills
+// callback runs only while the entry is still registered. Its native Promise
+// observer removes the entry when resolution finishes; adoption of a pending
+// thenable must remain visible to terminal cleanup. When rejecting==false,
+// an untyped-nil product fulfills
 // undefined per the TrackedSettlement contract — a raw nil would otherwise
 // convert to JS null.
-func (a *Adapter) submitTrackedSettlement(entry *trackedBridge, rejected bool, produce func(*goja.Runtime) any, rawResolve, rawReject func(any) error) error {
+func (a *Adapter) submitTrackedSettlement(entry *trackedBridge, rejected bool, produce func(*goja.Runtime) any, nativePromise *goja.Promise, rawResolve, rawReject func(any) error) error {
 	if !a.claimTrackedBridge(entry) {
 		return goeventloop.ErrLoopTerminated
 	}
 	err := a.Submit(func(_ *goja.Runtime) {
-		if !a.removeTrackedBridge(entry) {
+		a.bridgesMu.Lock()
+		_, registered := a.pendingBridges[weak.Make(entry)]
+		a.bridgesMu.Unlock()
+		if !registered {
 			return
 		}
 		if !rejected {
@@ -256,7 +284,7 @@ func (a *Adapter) submitTrackedSettlement(entry *trackedBridge, rejected bool, p
 				return value
 			}
 		}
-		a.runPromiseSettlement(a.runtime, produce, rejected, rawResolve, rawReject)
+		a.runPromiseSettlement(a.runtime, produce, rejected, nativePromise, rawResolve, rawReject)
 	})
 	if err != nil {
 		return err
@@ -278,19 +306,26 @@ func captureWorkerStack() string {
 }
 
 func (a *Adapter) addTrackedBridge(entry *trackedBridge) {
+	pointer := weak.Make(entry)
 	a.bridgesMu.Lock()
 	if a.pendingBridges == nil {
-		a.pendingBridges = make(map[*trackedBridge]struct{})
+		a.pendingBridges = make(map[weak.Pointer[trackedBridge]]struct{})
 	}
-	a.pendingBridges[entry] = struct{}{}
+	a.pendingBridges[pointer] = struct{}{}
 	a.bridgesMu.Unlock()
+	runtime.AddCleanup(entry, cleanupTrackedBridgeRegistration, trackedBridgeCleanup{
+		adapter: weak.Make(a),
+		bridge:  pointer,
+	})
 }
 
-// removeTrackedBridge reports whether the caller claimed sole disposition.
+// removeTrackedBridge removes an actually settled or terminally disposed
+// Promise. Native settlement observers call it without creating JS reactions.
 func (a *Adapter) removeTrackedBridge(entry *trackedBridge) bool {
+	pointer := weak.Make(entry)
 	a.bridgesMu.Lock()
-	_, ok := a.pendingBridges[entry]
-	delete(a.pendingBridges, entry)
+	_, ok := a.pendingBridges[pointer]
+	delete(a.pendingBridges, pointer)
 	a.bridgesMu.Unlock()
 	return ok
 }
@@ -300,8 +335,10 @@ func (a *Adapter) removeTrackedBridge(entry *trackedBridge) bool {
 func (a *Adapter) sweepTrackedBridges() {
 	a.bridgesMu.Lock()
 	entries := make([]*trackedBridge, 0, len(a.pendingBridges))
-	for entry := range a.pendingBridges {
-		entries = append(entries, entry)
+	for pointer := range a.pendingBridges {
+		if entry := pointer.Value(); entry != nil {
+			entries = append(entries, entry)
+		}
 	}
 	clear(a.pendingBridges)
 	a.bridgesMu.Unlock()

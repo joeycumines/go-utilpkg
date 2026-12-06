@@ -48,24 +48,22 @@ func (h *iteratorHelperObject) nextResult(_ Value) (Value, bool) {
 		return _undefined, false
 	}
 	h.state = iteratorHelperExecuting
+	completed := false
 	defer func() {
-		if x := recover(); x != nil {
-			h.state = iteratorHelperCompleted
-			if !isJsException(x) {
-				h.closeNative()
-			}
-			panic(x)
-		}
-		if h.state == iteratorHelperExecuting {
+		x := recover()
+		if !completed {
 			h.state = iteratorHelperCompleted
 		}
+		finishNativeCleanup(x, completed, h.closeNative)
 	}()
 	value, ok := h.step()
 	if !ok {
 		h.state = iteratorHelperCompleted
+		completed = true
 		return _undefined, false
 	}
 	h.state = iteratorHelperSuspendedYield
+	completed = true
 	return value, true
 }
 
@@ -83,22 +81,21 @@ func (h *iteratorHelperObject) _return() Value {
 		return r.createIterResultObject(_undefined, true)
 	case iteratorHelperSuspendedStart:
 		h.state = iteratorHelperCompleted
-		if h.abort != nil {
-			h.abort()
-		} else {
-			h.underlying.returnIter()
-		}
-		return r.createIterResultObject(_undefined, true)
+	default:
+		h.state = iteratorHelperExecuting
 	}
-	h.state = iteratorHelperExecuting
+	completed := false
 	defer func() {
+		x := recover()
 		h.state = iteratorHelperCompleted
+		finishNativeCleanup(x, completed, h.closeNative)
 	}()
 	if h.abort != nil {
 		h.abort()
 	} else {
 		h.underlying.returnIter()
 	}
+	completed = true
 	return r.createIterResultObject(_undefined, true)
 }
 
@@ -128,6 +125,10 @@ func (r *Runtime) getIteratorDirect(obj *Object) *iteratorRecord {
 	var next func(FunctionCall) Value
 	var nextRes func(Value) (Value, bool)
 	nativeStop := nativeIteratorStop(obj)
+	completed := false
+	if nativeStop != nil {
+		defer func() { finishNativeCleanup(recover(), completed, nativeStop) }()
+	}
 	if nextObj, ok := obj.self.getStr("next", nil).(*Object); ok {
 		if call, ok := nextObj.self.assertCallable(); ok {
 			next = call
@@ -139,6 +140,7 @@ func (r *Runtime) getIteratorDirect(obj *Object) *iteratorRecord {
 			}
 		}
 	}
+	completed = true
 	return &iteratorRecord{
 		iterator:   obj,
 		next:       next,
@@ -207,32 +209,58 @@ func (ir *iteratorRecord) stepDone() bool {
 // If ex is not nil, any errors thrown while closing are ignored and ex is re-thrown, otherwise the first error
 // (if any) is thrown after all the iterators have been closed.
 func closeIterators(iters []*iteratorRecord, ex interface{}) {
+	if ex != nil && !isJsException(ex) {
+		panicAfterNativeCleanup(ex, func() { closeNativeIteratorRecords(iters) })
+	}
+	// Non-JS panics and direct runtime.Goexit bypass tryJsException so a
+	// primary native panic layered above a stop's Goexit is not discarded by
+	// Go's runtime.recovery. Completed returnIter calls already cleared
+	// nativeStop; any iterator still unclosed (including one whose JS return
+	// threw earlier in this loop) is drained natively on an abrupt exit.
+	completed := false
+	defer func() {
+		finishNativeCleanup(recover(), completed, func() { closeNativeIteratorRecords(iters) })
+	}()
 	for i := len(iters) - 1; i >= 0; i-- {
 		if iter := iters[i]; iter != nil {
-			if ex != nil && !isJsException(ex) {
-				iter.closeNative()
-				continue
-			}
-			if closeEx := tryFunc(iter.returnIter); closeEx != nil {
-				if !isJsException(closeEx) {
-					iter.closeNative()
-					ex = closeEx
-				} else if ex == nil {
-					ex = closeEx
-				}
+			if closeEx := tryJsException(iter.returnIter); closeEx != nil && ex == nil {
+				ex = closeEx
 			}
 		}
 	}
+	completed = true
 	if ex != nil {
 		panic(ex)
 	}
 }
 
+// Native-only cleanup continues through every owned resource when a source's
+// stop calls runtime.Goexit. Detach each record before invoking its stop.
+func closeNativeIteratorRecords(iters []*iteratorRecord) {
+	defer func() {
+		if len(iters) != 0 {
+			closeNativeIteratorRecords(iters)
+		}
+	}()
+	for len(iters) != 0 {
+		i := len(iters) - 1
+		iter := iters[i]
+		iters = iters[:i]
+		if iter != nil {
+			iter.closeNative()
+		}
+	}
+}
+
 // closeOnThrow runs f and, if it throws, closes the iterator (ignoring any error from return()) before rethrowing.
 func (ir *iteratorRecord) closeOnThrow(f func()) {
-	if ex := tryFunc(f); ex != nil {
+	completed := false
+	defer func() { finishNativeCleanup(recover(), completed, ir.closeNative) }()
+	if ex := tryJsException(f); ex != nil {
+		completed = true
 		closeIterators([]*iteratorRecord{ir}, ex)
 	}
+	completed = true
 }
 
 func (ir *iteratorRecord) callOrClose(f func(FunctionCall) Value, args ...Value) (ret Value) {
@@ -382,16 +410,18 @@ func (r *Runtime) iteratorProto_flatMap(call FunctionCall) Value {
 		iterated.returnIter()
 	}
 	h.nativeStop = func() {
+		defer iterated.closeNative()
 		if inner != nil {
 			inner.closeNative()
 		}
-		iterated.closeNative()
 	}
 	return h.val
 }
 
 func (r *Runtime) iteratorProto_reduce(call FunctionCall) Value {
 	iterated, reducer := r.iteratorWithCallback(call, "reduce")
+	completed := false
+	defer func() { finishNativeCleanup(recover(), completed, iterated.closeNative) }()
 	var accumulator Value
 	var counter int64
 	if len(call.Arguments) > 1 {
@@ -407,6 +437,7 @@ func (r *Runtime) iteratorProto_reduce(call FunctionCall) Value {
 	for {
 		value, ok := iterated.stepValue()
 		if !ok {
+			completed = true
 			return accumulator
 		}
 		accumulator = iterated.callOrClose(reducer, accumulator, value, intToValue(counter))
@@ -416,11 +447,15 @@ func (r *Runtime) iteratorProto_reduce(call FunctionCall) Value {
 
 func (r *Runtime) iteratorProto_toArray(call FunctionCall) Value {
 	iterated := r.getIteratorDirect(r.thisIteratorObject(call, "toArray"))
+	completed := false
+	defer func() { finishNativeCleanup(recover(), completed, iterated.closeNative) }()
 	var items []Value
 	for {
 		value, ok := iterated.stepValue()
 		if !ok {
-			return r.newArrayValues(items)
+			ret := r.newArrayValues(items)
+			completed = true
+			return ret
 		}
 		items = append(items, value)
 	}
@@ -428,9 +463,12 @@ func (r *Runtime) iteratorProto_toArray(call FunctionCall) Value {
 
 func (r *Runtime) iteratorProto_forEach(call FunctionCall) Value {
 	iterated, fn := r.iteratorWithCallback(call, "forEach")
+	completed := false
+	defer func() { finishNativeCleanup(recover(), completed, iterated.closeNative) }()
 	for counter := int64(0); ; counter++ {
 		value, ok := iterated.stepValue()
 		if !ok {
+			completed = true
 			return _undefined
 		}
 		iterated.callOrClose(fn, value, intToValue(counter))
@@ -439,13 +477,17 @@ func (r *Runtime) iteratorProto_forEach(call FunctionCall) Value {
 
 func (r *Runtime) iteratorProto_some(call FunctionCall) Value {
 	iterated, predicate := r.iteratorWithCallback(call, "some")
+	completed := false
+	defer func() { finishNativeCleanup(recover(), completed, iterated.closeNative) }()
 	for counter := int64(0); ; counter++ {
 		value, ok := iterated.stepValue()
 		if !ok {
+			completed = true
 			return valueFalse
 		}
 		if iterated.callOrClose(predicate, value, intToValue(counter)).ToBoolean() {
 			iterated.returnIter()
+			completed = true
 			return valueTrue
 		}
 	}
@@ -453,13 +495,17 @@ func (r *Runtime) iteratorProto_some(call FunctionCall) Value {
 
 func (r *Runtime) iteratorProto_every(call FunctionCall) Value {
 	iterated, predicate := r.iteratorWithCallback(call, "every")
+	completed := false
+	defer func() { finishNativeCleanup(recover(), completed, iterated.closeNative) }()
 	for counter := int64(0); ; counter++ {
 		value, ok := iterated.stepValue()
 		if !ok {
+			completed = true
 			return valueTrue
 		}
 		if !iterated.callOrClose(predicate, value, intToValue(counter)).ToBoolean() {
 			iterated.returnIter()
+			completed = true
 			return valueFalse
 		}
 	}
@@ -467,13 +513,17 @@ func (r *Runtime) iteratorProto_every(call FunctionCall) Value {
 
 func (r *Runtime) iteratorProto_find(call FunctionCall) Value {
 	iterated, predicate := r.iteratorWithCallback(call, "find")
+	completed := false
+	defer func() { finishNativeCleanup(recover(), completed, iterated.closeNative) }()
 	for counter := int64(0); ; counter++ {
 		value, ok := iterated.stepValue()
 		if !ok {
+			completed = true
 			return _undefined
 		}
 		if iterated.callOrClose(predicate, value, intToValue(counter)).ToBoolean() {
 			iterated.returnIter()
+			completed = true
 			return value
 		}
 	}
@@ -503,7 +553,11 @@ func (r *Runtime) wrapForValidIteratorProto_next(call FunctionCall) Value {
 			if w.iterated.next == nil {
 				panic(r.NewTypeError("iterator.next is missing or not a function"))
 			}
-			return w.iterated.next(FunctionCall{This: w.iterated.iterator})
+			completed := false
+			defer func() { finishNativeCleanup(recover(), completed, w.iterated.closeNative) }()
+			ret := w.iterated.next(FunctionCall{This: w.iterated.iterator})
+			completed = true
+			return ret
 		}
 	}
 	panic(r.NewTypeError("Method %%WrapForValidIteratorPrototype%%.next called on incompatible receiver"))
@@ -512,11 +566,17 @@ func (r *Runtime) wrapForValidIteratorProto_next(call FunctionCall) Value {
 func (r *Runtime) wrapForValidIteratorProto_return(call FunctionCall) Value {
 	if obj, ok := call.This.(*Object); ok {
 		if w, ok := obj.self.(*wrapForValidIteratorObject); ok {
+			completed := false
+			defer func() { finishNativeCleanup(recover(), completed, w.iterated.closeNative) }()
 			iter := w.iterated.iterator
 			if method := toMethod(iter.self.getStr("return", nil)); method != nil {
-				return method(FunctionCall{This: iter})
+				ret := method(FunctionCall{This: iter})
+				completed = true
+				return ret
 			}
-			return r.createIterResultObject(_undefined, true)
+			ret := r.createIterResultObject(_undefined, true)
+			completed = true
+			return ret
 		}
 	}
 	panic(r.NewTypeError("Method %%WrapForValidIteratorPrototype%%.return called on incompatible receiver"))
@@ -524,7 +584,12 @@ func (r *Runtime) wrapForValidIteratorProto_return(call FunctionCall) Value {
 
 func (r *Runtime) iterator_from(call FunctionCall) Value {
 	iterated := r.getIteratorFlattenable(call.Argument(0), true)
+	completed := false
+	defer func() {
+		finishNativeCleanup(recover(), completed, iterated.closeNative)
+	}()
 	if hasInstance(r.getIteratorCtor(), iterated.iterator) {
+		completed = true
 		return iterated.iterator
 	}
 	w := &wrapForValidIteratorObject{iterated: iterated}
@@ -535,6 +600,7 @@ func (r *Runtime) iterator_from(call FunctionCall) Value {
 	o.self = w
 	w.prototype = r.getWrapForValidIteratorPrototype()
 	w.init()
+	completed = true
 	return o
 }
 
@@ -651,7 +717,7 @@ func (r *Runtime) iteratorZip(iters []*iteratorRecord, mode iteratorZipMode, pad
 			}
 			var value Value
 			var ok bool
-			if ex := tryFunc(func() {
+			if ex := tryJsException(func() {
 				value, ok = iter.stepValue()
 			}); ex != nil {
 				iters[i] = nil
@@ -669,7 +735,7 @@ func (r *Runtime) iteratorZip(iters []*iteratorRecord, mode iteratorZipMode, pad
 					}
 					for k := 1; k < len(iters); k++ {
 						var done bool
-						if ex := tryFunc(func() {
+						if ex := tryJsException(func() {
 							done = iters[k].stepDone()
 						}); ex != nil {
 							iters[k] = nil
@@ -702,11 +768,7 @@ func (r *Runtime) iteratorZip(iters []*iteratorRecord, mode iteratorZipMode, pad
 		closeIterators(iters, nil)
 	}
 	h.nativeStop = func() {
-		for i := len(iters) - 1; i >= 0; i-- {
-			if iter := iters[i]; iter != nil {
-				iter.closeNative()
-			}
-		}
+		closeNativeIteratorRecords(iters)
 	}
 	return h.val
 }
@@ -718,19 +780,33 @@ func (r *Runtime) iterator_zip(call FunctionCall) Value {
 	}
 	mode, paddingOption := r.getIteratorZipOptions(call.Argument(1))
 	var iters []*iteratorRecord
-	inputIter := r.getIterator(iterables, nil)
+	var inputIter, paddingIter *iteratorRecord
+	completed := false
+	defer func() {
+		finishNativeCleanup(recover(), completed, func() {
+			defer closeNativeIteratorRecords(iters)
+			if paddingIter != nil {
+				defer paddingIter.closeNative()
+			}
+			if inputIter != nil {
+				inputIter.closeNative()
+			}
+		})
+	}()
+	inputIter = r.getIterator(iterables, nil)
 	for {
 		var next Value
-		if ex := tryFunc(func() {
+		if ex := tryJsException(func() {
 			next, ok = inputIter.stepValue()
 		}); ex != nil {
 			closeIterators(iters, ex)
 		}
 		if !ok {
+			inputIter = nil
 			break
 		}
 		var iter *iteratorRecord
-		if ex := tryFunc(func() {
+		if ex := tryJsException(func() {
 			iter = r.getIteratorFlattenable(next, false)
 		}); ex != nil {
 			closeIterators(append([]*iteratorRecord{inputIter}, iters...), ex)
@@ -744,24 +820,28 @@ func (r *Runtime) iterator_zip(call FunctionCall) Value {
 			padding[i] = _undefined
 		}
 		if paddingOption != nil {
-			if ex := tryFunc(func() {
-				paddingIter := r.getIterator(paddingOption, nil)
+			if ex := tryJsException(func() {
+				paddingIter = r.getIterator(paddingOption, nil)
 				for i := range padding {
 					value, ok := paddingIter.stepValue()
 					if !ok {
+						paddingIter = nil
 						return
 					}
 					padding[i] = value
 				}
 				paddingIter.returnIter()
+				paddingIter = nil
 			}); ex != nil {
 				closeIterators(iters, ex)
 			}
 		}
 	}
-	return r.iteratorZip(iters, mode, padding, func(results []Value) Value {
+	ret := r.iteratorZip(iters, mode, padding, func(results []Value) Value {
 		return r.newArrayValues(results)
 	})
+	completed = true
+	return ret
 }
 
 func (r *Runtime) iterator_zipKeyed(call FunctionCall) Value {
@@ -772,7 +852,11 @@ func (r *Runtime) iterator_zipKeyed(call FunctionCall) Value {
 	mode, paddingOption := r.getIteratorZipOptions(call.Argument(1))
 	var iters []*iteratorRecord
 	var keys []Value
-	if ex := tryFunc(func() {
+	completed := false
+	defer func() {
+		finishNativeCleanup(recover(), completed, func() { closeNativeIteratorRecords(iters) })
+	}()
+	if ex := tryJsException(func() {
 		for item, next := iterateEnumerableProperties(iterables)(); next != nil; item, next = next() {
 			if item.value == _undefined {
 				continue
@@ -787,7 +871,7 @@ func (r *Runtime) iterator_zipKeyed(call FunctionCall) Value {
 	if mode == iteratorZipLongest {
 		padding = make([]Value, len(iters))
 		if paddingOption != nil {
-			if ex := tryFunc(func() {
+			if ex := tryJsException(func() {
 				for i, key := range keys {
 					padding[i] = nilSafe(paddingOption.get(key, nil))
 				}
@@ -800,13 +884,15 @@ func (r *Runtime) iterator_zipKeyed(call FunctionCall) Value {
 			}
 		}
 	}
-	return r.iteratorZip(iters, mode, padding, func(results []Value) Value {
+	ret := r.iteratorZip(iters, mode, padding, func(results []Value) Value {
 		obj := r.newBaseObject(nil, classObject).val
 		for i, key := range keys {
 			createDataPropertyOrThrow(obj, key, results[i])
 		}
 		return obj
 	})
+	completed = true
+	return ret
 }
 
 func (r *Runtime) builtin_newIterator(_ []Value, newTarget *Object) *Object {

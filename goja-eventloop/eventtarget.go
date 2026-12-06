@@ -2,6 +2,7 @@ package gojaeventloop
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"weak"
@@ -167,19 +168,19 @@ func eventListenerPassive(options goja.Value) bool {
 	return value != nil && value.ToBoolean()
 }
 
-func (a *Adapter) eventListenerSignal(options goja.Value) *abortSignalState {
+func (a *Adapter) eventListenerSignal(options goja.Value) (*abortSignalState, goja.Value) {
 	if options == nil || goja.IsUndefined(options) || goja.IsNull(options) {
-		return nil
+		return nil, nil
 	}
 	obj, ok := options.(*goja.Object)
 	if !ok || obj == nil {
-		return nil
+		return nil, nil
 	}
 	value := obj.Get("signal")
 	if value == nil || goja.IsUndefined(value) || goja.IsNull(value) {
-		return nil
+		return nil, nil
 	}
-	return a.abortSignalValueMessage(value, "addEventListener options.signal must be an AbortSignal")
+	return a.abortSignalValueMessage(value, "addEventListener options.signal must be an AbortSignal"), value
 }
 
 func (a *Adapter) eventTargetAdd(wrapper *eventTargetWrapper, eventType string, callback goja.Value, options goja.Value) *eventTargetListenerInfo {
@@ -188,17 +189,23 @@ func (a *Adapter) eventTargetAdd(wrapper *eventTargetWrapper, eventType string, 
 			panic(a.invalidArgumentTypeError("The \"listener\" argument must be an instance of EventListener. " + a.formatReceivedValue(callback)))
 		}
 	}
-	return a.eventTargetAddConfigured(
+	capture := eventListenerCapture(a.runtime, options)
+	once := eventListenerOnce(a.runtime, options)
+	passive := eventListenerPassive(options)
+	signal, signalValue := a.eventListenerSignal(options)
+	info := a.eventTargetAddConfigured(
 		wrapper,
 		eventType,
 		callback,
-		eventListenerCapture(a.runtime, options),
-		eventListenerOnce(a.runtime, options),
-		eventListenerPassive(options),
+		capture,
+		once,
+		passive,
 		true,
 		false,
-		a.eventListenerSignal(options),
+		signal,
 	)
+	runtime.KeepAlive(signalValue)
+	return info
 }
 
 func (a *Adapter) eventTargetAddConfigured(wrapper *eventTargetWrapper, eventType string, callback goja.Value, capture bool, once bool, passive bool, dedupe bool, eventHandler bool, signal *abortSignalState) *eventTargetListenerInfo {
@@ -451,7 +458,7 @@ func (a *Adapter) dispatchJSEvent(wrapper *eventTargetWrapper, eventObj *goja.Ob
 }
 
 func (a *Adapter) invokeEventListener(wrapper *eventTargetWrapper, info *eventTargetListenerInfo, eventObj *goja.Object) {
-	if wrapper == nil || info == nil || eventObj == nil {
+	if wrapper == nil || info == nil || eventObj == nil || a.hostAborted() {
 		return
 	}
 	var (
@@ -489,7 +496,16 @@ func (a *Adapter) invokeEventListener(wrapper *eventTargetWrapper, info *eventTa
 }
 
 func (a *Adapter) queueEventTargetError(err error) {
-	if err == nil || a.exiting.Load() {
+	if err == nil {
+		return
+	}
+	// Only catchable listener failures belong on the next-tick exception
+	// path. A VM completion must unwind this dispatch before another native
+	// listener can run, just as an uncatchable handleEvent getter already does.
+	if runtimeUncatchableCompletion(err) {
+		panic(err)
+	}
+	if a.exiting.Load() {
 		return
 	}
 	err = wrapRuntimeExceptionError("invoke EventTarget listener", err)
@@ -519,19 +535,7 @@ func (a *Adapter) queueEventTargetErrorValue(value goja.Value) {
 }
 
 func (a *Adapter) handleHostCallbackValue(name string, value goja.Value, origin string) {
-	if origin == "" {
-		origin = "uncaughtException"
-	}
-	if value == nil {
-		value = goja.Undefined()
-	}
-	switch a.dispatchUncaught(value, origin) {
-	case uncaughtHandled:
+	if a.handleHostCallbackError(name, wrapRuntimeValue(a.runtime, "invoke "+name, value), origin) {
 		a.yieldMicrotasks()
-		return
-	case uncaughtTerminal:
-		return
 	}
-	a.reportHostCallbackError(name, wrapRuntimeValue(a.runtime, "invoke "+name, value))
-	a.requestFatalExit()
 }

@@ -82,6 +82,48 @@ See [docs/migration.md](docs/migration.md) for migration guidance and diagrams
 showing the adapter setup, callback routing, and Goja runtime ownership
 rules.
 
+## Host cancellation
+
+`adapter.Abort(cause)` permanently stops interpreted JavaScript and requests
+graceful loop shutdown without waiting for it. Cancel the contexts of native
+operations first, then call `Abort`, and wait on `adapter.Done()` to join native
+workers and terminal cleanup. A nil cause means `context.Canceled`. The first
+accepted cause and shutdown-request result are retained across repeated calls.
+An initial call after JavaScript retirement returns
+`eventloop.ErrLoopTerminated` without changing the retired runtime; `Done`
+still waits for the remaining native cleanup and workers.
+
+The adapter stops admitting host callbacks and discards queued JavaScript
+callbacks and Promise jobs. The underlying Goja runtime remains permanently
+aborted even if a host uses its raw accessor or calls `ClearInterrupt()`.
+Go functions already executing must cooperate with cancellation: neither
+Goja nor the adapter can forcibly stop arbitrary native Go code. Accepted
+native workers retain graceful shutdown's join semantics.
+
+Host abort preserves the script's recorded exit code and does not emit
+JavaScript `beforeExit` or `exit` events. Script `process.exit()` and ordinary
+graceful loop shutdown retain their existing event and callback behavior.
+After abort, terminal cleanup releases private timer roots without executing
+user-defined timer accessors or Promise reactions. Still-pending tracked
+Promises reject with `ErrLoopTerminated`, including results that had adopted an
+unresolved thenable. A native settlement observer keeps these results tracked
+without changing rejection handling, while weak registration lets abandoned
+Promises be collected during a long-lived loop.
+
+Terminal cleanup also stops suspended native Go iterators before `Done`
+closes, including when the runtime was idle when abort arrived. It does not
+read JavaScript iterator `return` properties or resume suspended JavaScript.
+If a native iterator's stop calls `runtime.Goexit`, remaining native iterators
+and pending tracked results still receive terminal cleanup. Pending `delay()`
+results retain their terminal fulfillment behavior even if an earlier
+settlement unwinds through native cleanup. An earlier native panic retains
+its identity if iterator cleanup subsequently calls `runtime.Goexit`.
+
+Native finalization also runs if ordinary timer cleanup panics or calls
+`runtime.Goexit`. It retires JavaScript admission and private roots before
+disposing tracked results, while the original native failure retains the
+event loop's diagnostic behavior.
+
 ## Complete API Reference
 
 After calling `adapter.Bind()`, the following globals are available in JavaScript.
@@ -188,8 +230,9 @@ The adapter keeps Goja's native global `Promise` constructor and prototype as
 the JavaScript intrinsics and routes native promise jobs, including async/await
 continuations, into the event loop's microtask queue with
 `SetPromiseJobEnqueuer`. `Bind` replaces the constructor's `all`, `race`,
-`allSettled`, and `any` methods with wrappers for the declared Node semantics.
-`Promise.withResolvers` and `Promise.try` are installed only when absent.
+`allSettled`, `any`, `withResolvers`, and `try` methods with wrappers for the
+declared Node semantics, independent of the linked Goja version or preinstalled
+methods. The constructor, prototype, `resolve`, and `reject` retain their identities.
 
 | API | Signature | Description |
 |-----|-----------|-------------|
@@ -208,18 +251,25 @@ continuations, into the event loop's microtask queue with
 
 Native Goja promise jobs, including async/await continuations, are routed to the event loop's microtask queue. If the adapter cannot enqueue one of those jobs, or if Goja reports an uncatchable error while running it, the adapter attempts the diagnostic through `Loop.Log`. That path calls the configured `logiface.Logger.Log` directly, contains backend panic and `runtime.Goexit`, and emits nothing for a nil or disabled logger; it never falls back to a process-global logger. `Adapter.SetConsoleOutput` controls JavaScript console output only and does not suppress promise-job diagnostics.
 
+Runtime diagnostics retain native wrappers and joined siblings for `errors.Is` and `errors.As`. Their messages do not coerce JavaScript exception values or interruption payloads. Built-in scalar interruption causes retain their text; other payloads (including errors and Go containers) are described by type, without calling `Error`, `String`, or formatting methods. Native wrappers around runtime errors are also described by type rather than calling a potentially delegating `Error` method. Joined native failures remain observable beside host cancellation or `process.exit()`; only trees consisting entirely of this adapter's terminal control completions are suppressed.
+
 Callback exception policy:
 
 | Callback source | If callback throws |
 |-----------------|--------------------|
 | `setTimeout`, `setInterval`, `setImmediate`, `queueMicrotask`, `process.nextTick` | Emit `process.uncaughtExceptionMonitor` then `process.uncaughtException` with origin `uncaughtException`; without a handler, the adapter enters the fatal path, emits `exit`, and suppresses later JavaScript callbacks, including exit microtasks and Promise jobs |
-| `AbortSignal` / `EventTarget` listeners | Synchronous callback invocation or `handleEvent` lookup failures use the same process exception path |
+| `AbortSignal` / `EventTarget` listeners | Catchable callback invocation or `handleEvent` lookup failures use the same process exception path |
 | Promise `then` / `catch` handlers | Reject the returned promise |
 | Promise `finally` handlers | Native Promise semantics: thrown or rejected `finally` results reject the derived promise |
 
 EventTarget ignores listener return values and never reads a returned thenable's
 `then` property. A native Promise returned by a listener remains under Goja's
 ordinary `unhandledRejection` / `rejectionHandled` tracking.
+
+Uncatchable listener completions, including `process.exit()`, host abort, and
+stack overflow, unwind the current dispatch before later listeners can run.
+Synchronous event dispatch and calls to an abort controller's `abort()` method
+remain allowed inside a process `exit` handler.
 
 ### AbortController / AbortSignal
 
@@ -375,8 +425,12 @@ before starting the loop only while they have exclusive runtime ownership.
 After callbacks may execute, callers must route external Goja work through
 `adapter.Submit()` and must never access the runtime or Goja values
 concurrently. A JavaScript exception raised by a direct Goja operation inside a
-submitted callback follows the adapter's Node-style `uncaughtException` path;
-a native Go panic retains the event loop's callback-panic contract. An
+submitted callback follows the adapter's Node-style `uncaughtException` path.
+Host abort and `process.exit()` completions follow the same control path as
+JavaScript callbacks, including when a direct property getter raises them.
+If abort interrupts exception reporting, the original callback failure remains
+observable through the loop logger. Native Go panics and `runtime.Goexit`
+retain the event loop's callback contract. An
 `Adapter` is non-copyable: retain and use only the pointer returned by `New`. A
 Promise settler result may return Go data or a Goja value from the runtime
 supplied to the result callback; a value from another Goja runtime rejects the
@@ -403,7 +457,7 @@ event loop, matching the static-construction contract of direct
 
 ## Requirements
 
-- Go 1.26.2+
+- Go 1.27.4+
 - [github.com/joeycumines/goja](https://github.com/joeycumines/goja)
 - [github.com/joeycumines/go-eventloop](https://pkg.go.dev/github.com/joeycumines/go-eventloop)
 

@@ -26,9 +26,23 @@ func (a *Adapter) invalidArgumentTypeError(message string) *goja.Object {
 	return err
 }
 
+func isEmitWarningOptions(value goja.Value) (*goja.Object, bool) {
+	options, ok := value.(*goja.Object)
+	if !ok || options == nil {
+		return nil, false
+	}
+	if _, isFunc := goja.AssertFunction(options); isFunc {
+		return nil, false
+	}
+	if options.ClassName() == "Array" {
+		return nil, false
+	}
+	return options, true
+}
+
 func (a *Adapter) validateEmitWarningErrorArguments(call goja.FunctionCall) {
 	typeValue := call.Argument(1)
-	if options, ok := typeValue.(*goja.Object); ok && options != nil {
+	if options, ok := isEmitWarningOptions(typeValue); ok {
 		if value := options.Get("type"); value != nil && !goja.IsUndefined(value) && !goja.IsNull(value) {
 			if _, ok := primitiveString(value); !ok {
 				panic(a.invalidArgumentTypeError("The \"type\" argument must be of type string. " + a.formatReceivedValue(value)))
@@ -41,15 +55,21 @@ func (a *Adapter) validateEmitWarningErrorArguments(call goja.FunctionCall) {
 		}
 		return
 	}
+	if _, isFunc := goja.AssertFunction(typeValue); isFunc {
+		return
+	}
 	if typeValue != nil && !goja.IsUndefined(typeValue) {
 		if _, ok := primitiveString(typeValue); !ok {
 			panic(a.invalidArgumentTypeError("The \"type\" argument must be of type string. " + a.formatReceivedValue(typeValue)))
 		}
-		codeValue := call.Argument(2)
-		if codeValue != nil && !goja.IsUndefined(codeValue) {
-			if _, ok := primitiveString(codeValue); !ok {
-				panic(a.invalidArgumentTypeError("The \"code\" argument must be of type string. " + a.formatReceivedValue(codeValue)))
-			}
+	}
+	codeValue := call.Argument(2)
+	if codeValue != nil && !goja.IsUndefined(codeValue) {
+		if _, isFunc := goja.AssertFunction(codeValue); isFunc {
+			return
+		}
+		if _, ok := primitiveString(codeValue); !ok {
+			panic(a.invalidArgumentTypeError("The \"code\" argument must be of type string. " + a.formatReceivedValue(codeValue)))
 		}
 	}
 }
@@ -125,11 +145,13 @@ func (a *Adapter) bindProcess(processObj *goja.Object) error {
 		return nil
 	}
 	processAccessor := func(name string, length int64, callback func(goja.FunctionCall) goja.Value) (goja.Value, error) {
-		value := a.runtime.ToValue(callback)
-		if err := defineWebFunction(a.runtime, value, name, length, "define process."+name); err != nil {
-			return nil, err
+		if callback == nil {
+			return nil, fmt.Errorf("define process.%s: function is not an object", name)
 		}
-		return value, nil
+		if length < 0 {
+			return nil, fmt.Errorf("define process.%s: length %d must be non-negative", name, length)
+		}
+		return a.runtime.NewNativeFunc(callback, name, int(length)), nil
 	}
 	processFunction := func(name string, length int64, callback func(goja.FunctionCall) goja.Value) (goja.Value, error) {
 		value, err := a.ordinaryFunction(callback)
@@ -211,16 +233,9 @@ func (a *Adapter) bindProcess(processObj *goja.Object) error {
 		return wrapRuntimeError("bind process: set EventEmitter prototype inheritance", err)
 	}
 
-	processConstructorValue := a.runtime.ToValue(func(call goja.ConstructorCall) *goja.Object {
+	processConstructor := a.runtime.NewNativeConstructor(func(call goja.ConstructorCall) *goja.Object {
 		return call.This
-	})
-	processConstructor, ok := processConstructorValue.(*goja.Object)
-	if !ok || processConstructor == nil {
-		return fmt.Errorf("bind process: process constructor is not an object")
-	}
-	if err := defineWebFunction(a.runtime, processConstructor, "process", 0, "define process constructor"); err != nil {
-		return err
-	}
+	}, "process", 0)
 	processPrototype, ok := processConstructor.Get("prototype").(*goja.Object)
 	if !ok || processPrototype == nil {
 		return fmt.Errorf("bind process: process prototype is not an object")
@@ -247,14 +262,16 @@ func (a *Adapter) bindProcess(processObj *goja.Object) error {
 		codeSet := false
 		detail := ""
 		detailSet := false
-		if options, ok := call.Argument(1).(*goja.Object); ok && options != nil {
+		if options, ok := isEmitWarningOptions(call.Argument(1)); ok {
 			if value := options.Get("type"); value != nil && !goja.IsUndefined(value) {
 				if !goja.IsNull(value) {
 					text, ok := primitiveString(value)
 					if !ok {
 						panic(a.invalidArgumentTypeError("The \"type\" argument must be of type string. " + a.formatReceivedValue(value)))
 					}
-					name = text
+					if text != "" {
+						name = text
+					}
 				}
 			}
 			if value := options.Get("code"); value != nil && !goja.IsUndefined(value) {
@@ -271,19 +288,28 @@ func (a *Adapter) bindProcess(processObj *goja.Object) error {
 					detailSet = true
 				}
 			}
-		} else if arg := call.Argument(1); arg != nil && !goja.IsUndefined(arg) {
-			text, ok := primitiveString(arg)
-			if !ok {
-				panic(a.invalidArgumentTypeError("The \"type\" argument must be of type string. " + a.formatReceivedValue(arg)))
-			}
-			name = text
-			if codeArg := call.Argument(2); codeArg != nil && !goja.IsUndefined(codeArg) {
-				text, ok := primitiveString(codeArg)
-				if !ok {
-					panic(a.invalidArgumentTypeError("The \"code\" argument must be of type string. " + a.formatReceivedValue(codeArg)))
+		} else {
+			arg := call.Argument(1)
+			if _, isFunc := goja.AssertFunction(arg); !isFunc {
+				if arg != nil && !goja.IsUndefined(arg) {
+					text, ok := primitiveString(arg)
+					if !ok {
+						panic(a.invalidArgumentTypeError("The \"type\" argument must be of type string. " + a.formatReceivedValue(arg)))
+					}
+					if text != "" {
+						name = text
+					}
 				}
-				code = text
-				codeSet = true
+				if codeArg := call.Argument(2); codeArg != nil && !goja.IsUndefined(codeArg) {
+					if _, isCodeFunc := goja.AssertFunction(codeArg); !isCodeFunc {
+						text, ok := primitiveString(codeArg)
+						if !ok {
+							panic(a.invalidArgumentTypeError("The \"code\" argument must be of type string. " + a.formatReceivedValue(codeArg)))
+						}
+						code = text
+						codeSet = true
+					}
+				}
 			}
 		}
 		a.emitWarningObjectNextTick(a.warningObjectDetailed(message, name, code, codeSet, detail, detailSet))
@@ -315,7 +341,7 @@ func (a *Adapter) bindProcess(processObj *goja.Object) error {
 			}
 		}
 		a.requestProcessExit(code, storeExitCode)
-		a.runtime.Interrupt(processExitSignal{code: code})
+		a.runtime.Interrupt(processExitSignal{adapter: a, code: code})
 		return goja.Undefined()
 	})
 	if err != nil {

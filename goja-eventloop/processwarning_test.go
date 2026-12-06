@@ -327,3 +327,89 @@ func TestProcessEmitWarningDetailAndEmptyCode(t *testing.T) {
 		t.Fatal("Run did not return after Shutdown")
 	}
 }
+
+func TestProcessEmitWarningNode26EdgeCases(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	loop, err := goeventloop.New(goeventloop.WithAutoExit(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := goja.New()
+	adapter, err := New(loop, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Bind(); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+
+	validation, err := rt.RunString(`
+		const errors = [];
+		function checkErr(label, fn) {
+			try { fn(); errors.push(label + ":ok"); }
+			catch (e) { errors.push(label + ":" + e.name + ":" + e.code); }
+		}
+		checkErr("array", () => process.emitWarning("m", []));
+		checkErr("err-array", () => process.emitWarning(new Error("e"), []));
+		checkErr("undef-code-num", () => process.emitWarning("m", undefined, 123));
+		checkErr("err-undef-code-num", () => process.emitWarning(new Error("e"), undefined, 123));
+
+		globalThis.warnings = [];
+		process.on("warning", w => warnings.push(w.name + ":" + w.message + ":" + String(w.code)));
+		function myCtor() {}
+		process.emitWarning("m1", myCtor);
+		process.emitWarning("m2", "CustomType", myCtor);
+		process.emitWarning("m3", undefined, "DEP0001");
+		process.emitWarning("m4", { type: "" });
+		process.emitWarning("m5", "");
+		errors.join("|");
+	`)
+	if err != nil {
+		t.Fatalf("RunString: %v", err)
+	}
+	wantErrs := "array:TypeError:ERR_INVALID_ARG_TYPE|err-array:TypeError:ERR_INVALID_ARG_TYPE|undef-code-num:TypeError:ERR_INVALID_ARG_TYPE|err-undef-code-num:TypeError:ERR_INVALID_ARG_TYPE"
+	if got := validation.String(); got != wantErrs {
+		t.Fatalf("validation = %q, want %q", got, wantErrs)
+	}
+	if err := loop.Run(ctx); err != nil {
+		t.Fatalf("loop.Run: %v", err)
+	}
+	v, err := rt.RunString(`warnings.join("|")`)
+	if err != nil {
+		t.Fatalf("read warnings: %v", err)
+	}
+	wantWarnings := "Warning:m1:undefined|CustomType:m2:undefined|Warning:m3:DEP0001|Warning:m4:undefined|Warning:m5:undefined"
+	if got := v.String(); got != wantWarnings {
+		t.Fatalf("warnings = %q, want %q", got, wantWarnings)
+	}
+}
+
+func TestConstructorPrototypeInheritance(t *testing.T) {
+	loop, err := goeventloop.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = loop.Close() }()
+	rt := goja.New()
+	adapter, err := New(loop, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Bind(); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	v, err := rt.RunString(`
+		[
+			Object.getPrototypeOf(AbortSignal) === EventTarget,
+			Object.getPrototypeOf(CustomEvent) === Event,
+			CustomEvent.AT_TARGET === 2,
+		].join(",")
+	`)
+	if err != nil {
+		t.Fatalf("RunString: %v", err)
+	}
+	if got := v.String(); got != "true,true,true" {
+		t.Fatalf("constructor prototype inheritance = %q, want %q", got, "true,true,true")
+	}
+}

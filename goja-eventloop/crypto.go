@@ -33,19 +33,9 @@ func (a *Adapter) bindCrypto(journal *installationJournal) (*goja.Object, error)
 		return nil, fmt.Errorf("initialize Crypto: typed-array intrinsics are unavailable")
 	}
 
-	constructorValue := a.runtime.ToValue(func(goja.ConstructorCall) *goja.Object {
+	constructor := a.runtime.NewNativeConstructor(func(goja.ConstructorCall) *goja.Object {
 		panic(a.cryptoTypeError("Illegal constructor"))
-	})
-	constructor, ok := constructorValue.(*goja.Object)
-	if !ok || constructor == nil {
-		return nil, fmt.Errorf("initialize Crypto: constructor is not an object")
-	}
-	if err := constructor.DefineDataProperty("name", a.runtime.ToValue("Crypto"), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE); err != nil {
-		return nil, fmt.Errorf("define Crypto constructor name: %w", err)
-	}
-	if err := constructor.DefineDataProperty("length", a.runtime.ToValue(0), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE); err != nil {
-		return nil, fmt.Errorf("define Crypto constructor length: %w", err)
-	}
+	}, "Crypto", 0)
 	prototype, ok := constructor.Get("prototype").(*goja.Object)
 	if !ok || prototype == nil {
 		return nil, fmt.Errorf("initialize Crypto: prototype is not an object")
@@ -66,7 +56,7 @@ func (a *Adapter) bindCrypto(journal *installationJournal) (*goja.Object, error)
 		}
 	}
 
-	getRandomValues := a.runtime.ToValue(func(call goja.FunctionCall) goja.Value {
+	getRandomValues := a.runtime.NewNativeFunc(func(call goja.FunctionCall) goja.Value {
 		requireReceiver(call.This)
 		if len(call.Arguments) == 0 {
 			panic(a.cryptoTypeError("Failed to execute 'getRandomValues' on 'Crypto': 1 argument required, but only 0 present."))
@@ -92,15 +82,12 @@ func (a *Adapter) bindCrypto(journal *installationJournal) (*goja.Object, error)
 			panic(a.runtime.NewGoError(fmt.Errorf("crypto.getRandomValues: generate random bytes: %w", err)))
 		}
 		return arg
-	})
-	if err := defineWebFunction(a.runtime, getRandomValues, "getRandomValues", 1, "define Crypto.prototype.getRandomValues"); err != nil {
-		return nil, err
-	}
+	}, "getRandomValues", 1)
 	if err := prototype.DefineDataProperty("getRandomValues", getRandomValues, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE); err != nil {
 		return nil, fmt.Errorf("define Crypto.prototype.getRandomValues: %w", err)
 	}
 
-	randomUUID := a.runtime.ToValue(func(call goja.FunctionCall) goja.Value {
+	randomUUID := a.runtime.NewNativeFunc(func(call goja.FunctionCall) goja.Value {
 		requireReceiver(call.This)
 		reader := a.entropyReader
 		if reader == nil {
@@ -111,10 +98,7 @@ func (a *Adapter) bindCrypto(journal *installationJournal) (*goja.Object, error)
 			panic(a.runtime.NewGoError(err))
 		}
 		return a.runtime.ToValue(uuid)
-	})
-	if err := defineWebFunction(a.runtime, randomUUID, "randomUUID", 0, "define Crypto.prototype.randomUUID"); err != nil {
-		return nil, err
-	}
+	}, "randomUUID", 0)
 	if err := prototype.DefineDataProperty("randomUUID", randomUUID, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE); err != nil {
 		return nil, fmt.Errorf("define Crypto.prototype.randomUUID: %w", err)
 	}

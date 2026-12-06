@@ -556,7 +556,22 @@ func (j *installationJournal) setGlobal(name string, value any) error {
 	if global == nil {
 		return errors.New("goja-eventloop: captured global object is unavailable")
 	}
-	propertyValue := j.adapter.runtime.ToValue(value)
+	var propertyValue goja.Value
+	if spec.function != nil {
+		switch fn := value.(type) {
+		case func(goja.FunctionCall) goja.Value:
+			if fn != nil {
+				propertyValue = j.adapter.runtime.NewNativeFunc(fn, spec.function.name, spec.function.length)
+			}
+		case func(goja.ConstructorCall) *goja.Object:
+			if fn != nil {
+				propertyValue = j.adapter.runtime.NewNativeConstructor(fn, spec.function.name, spec.function.length)
+			}
+		}
+	}
+	if propertyValue == nil {
+		propertyValue = j.adapter.runtime.ToValue(value)
+	}
 	if spec.function != nil {
 		object, ok := propertyValue.(*goja.Object)
 		if !ok || object == nil {
@@ -623,18 +638,11 @@ func boolFlag(value bool) goja.Flag {
 }
 
 func (j *installationJournal) globalAccessors(initial goja.Value, spec retainedGlobalSpec) (goja.Value, goja.Value, error) {
-	cell := initial
-	getterValue := j.adapter.runtime.ToValue(func(goja.FunctionCall) goja.Value { return cell })
-	getter, ok := getterValue.(*goja.Object)
-	if !ok || getter == nil {
-		return nil, nil, fmt.Errorf("goja-eventloop: create global accessor %q: getter is not an object", spec.name)
-	}
 	if spec.getter == nil {
 		return nil, nil, fmt.Errorf("goja-eventloop: create global accessor %q: getter shape is unavailable", spec.name)
 	}
-	if err := defineFunctionShape(j.adapter.runtime, getter, *spec.getter); err != nil {
-		return nil, nil, fmt.Errorf("goja-eventloop: create global accessor %q: %w", spec.name, err)
-	}
+	cell := initial
+	getter := j.adapter.runtime.NewNativeFunc(func(goja.FunctionCall) goja.Value { return cell }, spec.getter.name, spec.getter.length)
 	if spec.kind == retainedGlobalReadonlyAccessor {
 		// A nil setter omits the descriptor field and therefore preserves an
 		// existing configurable accessor's setter. Explicit undefined replaces
@@ -644,17 +652,10 @@ func (j *installationJournal) globalAccessors(initial goja.Value, spec retainedG
 	if spec.setter == nil {
 		return nil, nil, fmt.Errorf("goja-eventloop: create global accessor %q: setter shape is unavailable", spec.name)
 	}
-	setterValue := j.adapter.runtime.ToValue(func(call goja.FunctionCall) goja.Value {
+	setter := j.adapter.runtime.NewNativeFunc(func(call goja.FunctionCall) goja.Value {
 		cell = call.Argument(0)
 		return goja.Undefined()
-	})
-	setter, ok := setterValue.(*goja.Object)
-	if !ok || setter == nil {
-		return nil, nil, fmt.Errorf("goja-eventloop: create global accessor %q: setter is not an object", spec.name)
-	}
-	if err := defineFunctionShape(j.adapter.runtime, setter, *spec.setter); err != nil {
-		return nil, nil, fmt.Errorf("goja-eventloop: create global accessor %q: %w", spec.name, err)
-	}
+	}, spec.setter.name, spec.setter.length)
 	return getter, setter, nil
 }
 

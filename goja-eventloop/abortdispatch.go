@@ -9,6 +9,8 @@ import (
 	"github.com/joeycumines/goja"
 )
 
+var abortInterruptProbe = goja.MustCompile("", "", false)
+
 type abortAlgorithm struct {
 	callback func()
 	cleanup  *abortAlgorithmCleanup
@@ -27,9 +29,13 @@ type abortSignalDispatch struct {
 	completed  bool
 }
 
-type abortSignalPanicState struct {
-	value    any
-	panicked bool
+type abortSignalDispatchState struct {
+	adapter        *Adapter
+	value          any
+	exitingAtStart bool
+	panicked       bool
+	processExit    bool
+	uncatchable    bool
 }
 
 // TrackAbortSignal registers callback for signal abort and returns a cleanup
@@ -54,6 +60,7 @@ func (a *Adapter) TrackAbortSignal(signal goja.Value, callback func()) (cleanup 
 		return nil, false, false
 	}
 	cleanup, aborted = a.addAbortAlgorithm(state, callback)
+	runtime.KeepAlive(signal)
 	return cleanup, aborted, true
 }
 
@@ -208,31 +215,55 @@ func beginAbortSignal(state *abortSignalState, reason goja.Value) (*abortSignalD
 }
 
 func (a *Adapter) runAbortSignalDispatches(dispatches []*abortSignalDispatch) {
-	panicState := abortSignalPanicState{}
+	state := abortSignalDispatchState{adapter: a, exitingAtStart: a.exiting.Load()}
 	completed := false
 	defer func() {
 		for _, dispatch := range dispatches {
 			dispatch.abandon()
 		}
-		if !completed && panicState.panicked {
-			panic(panicState.value)
+		if !completed {
+			// A runtime.Goexit from an abort step is unwinding; clear any
+			// superseded process.exit interrupt and preserve only true native
+			// Go panics (re-panicking a catchable JS exception or uncatchable
+			// VM completion above Goexit would enter VM recovery mid-Goexit
+			// before Go's runtime.recovery discards it and resumes Goexit).
+			if state.panicked && !isCatchableJSPanic(state.value) && !isUncatchableVMPanic(state.value) {
+				state.clearSupersededProcessExit()
+				panic(state.value)
+			}
+			if state.processExit {
+				a.runtime.ClearInterrupt()
+			}
 		}
 	}()
 
 	for _, dispatch := range dispatches {
-		a.runAbortSignalDispatch(dispatch, &panicState)
+		if state.stopped() {
+			break
+		}
+		a.runAbortSignalDispatch(dispatch, &state)
 	}
 	completed = true
-	if panicState.panicked {
-		panic(panicState.value)
+	if state.panicked {
+		if a.hostAborted() && isCatchableJSPanic(state.value) {
+			if _, err := a.runtime.RunProgram(abortInterruptProbe); err != nil {
+				panic(err)
+			}
+			return
+		}
+		state.clearSupersededProcessExit()
+		panic(state.value)
 	}
 }
 
-func (a *Adapter) runAbortSignalDispatch(dispatch *abortSignalDispatch, panicState *abortSignalPanicState) {
+func (a *Adapter) runAbortSignalDispatch(dispatch *abortSignalDispatch, state *abortSignalDispatchState) {
 	if dispatch == nil || dispatch.state == nil || dispatch.completed {
 		return
 	}
 	for index, algorithm := range dispatch.algorithms {
+		if state.stopped() {
+			return
+		}
 		dispatch.algorithms[index] = nil
 		if algorithm == nil || algorithm.removed.Swap(true) {
 			continue
@@ -241,16 +272,19 @@ func (a *Adapter) runAbortSignalDispatch(dispatch *abortSignalDispatch, panicSta
 		algorithm.callback = nil
 		algorithm.detachCleanup()
 		if callback != nil {
-			panicState.capture(invokeAbortSignalStep(callback))
+			state.invokeAlgorithm(callback)
 		}
 	}
 	dispatch.algorithms = nil
-	panicState.capture(invokeAbortSignalStep(func() {
+	if state.stopped() {
+		return
+	}
+	state.invokeEvent(func() {
 		event := goeventloop.NewEvent("abort", goeventloop.EventInit{})
 		eventObj := a.wrapEvent(event).(*goja.Object)
 		_, eventState := a.eventStateArgument(eventObj)
 		a.dispatchJSEvent(dispatch.state.target, eventObj, eventState)
-	}))
+	})
 	// The abort event has been dispatched: the signal is aborted, the
 	// retention condition has ended, and the JS object must become
 	// collectible again (unless something else retains it). Release the
@@ -286,11 +320,85 @@ func (dispatch *abortSignalDispatch) abandon() {
 	dispatch.state = nil
 }
 
-func (state *abortSignalPanicState) capture(value any, panicked bool) {
-	if state != nil && panicked && !state.panicked {
+// An exit handler may abort a signal synchronously while exiting is already
+// set. A new exit transition, an own exit completion (including nested
+// process.exit), irreversible host abort, a stack overflow, or any uncatchable
+// listener completion stops remaining dispatches. A TrackAbortSignal algorithm
+// panicking a foreign *goja.InterruptedError does not halt the chain (matching
+// TestAbortDispatchNonHostInterruptDoesNotHaltChain), though it still supersedes
+// an earlier catchable JS exception.
+func (state *abortSignalDispatchState) stopped() bool {
+	return state.adapter.hostAborted() || state.processExit || state.uncatchable ||
+		(!state.exitingAtStart && state.adapter.exiting.Load())
+}
+
+func (state *abortSignalDispatchState) invokeAlgorithm(callback func()) {
+	state.invoke(callback, false)
+}
+
+func (state *abortSignalDispatchState) invokeEvent(callback func()) {
+	state.invoke(callback, true)
+}
+
+func (state *abortSignalDispatchState) invoke(callback func(), haltOnAnyUncatchable bool) {
+	value, panicked := invokeAbortSignalStep(callback)
+	if !panicked {
+		return
+	}
+	// Classify every completion even after retaining an earlier failure.
+	// Do not clear a VM interrupt here unless a different failure wins when
+	// runAbortSignalDispatches unwinds.
+	uncatchable := false
+	halt := false
+	if err, ok := value.(error); ok {
+		if state.adapter.ownProcessExit(err) {
+			state.processExit = true
+			uncatchable = true
+			halt = true
+		} else if runtimeUncatchableCompletion(err) {
+			uncatchable = true
+			if haltOnAnyUncatchable || isStackOverflowError(err) {
+				halt = true
+			}
+		}
+	}
+	if halt {
+		state.uncatchable = true
+	}
+	if !state.panicked || (uncatchable && isCatchableJSPanic(state.value)) {
 		state.value = value
 		state.panicked = true
 	}
+}
+
+func isStackOverflowError(err error) bool {
+	return visitRuntimeErrors(err, func(err error) bool {
+		_, ok := err.(*goja.StackOverflowError)
+		return ok
+	})
+}
+
+func (state *abortSignalDispatchState) clearSupersededProcessExit() {
+	if !state.processExit {
+		return
+	}
+	if err, ok := state.value.(error); ok && state.adapter.ownProcessExit(err) {
+		return
+	}
+	state.adapter.runtime.ClearInterrupt()
+}
+
+func isCatchableJSPanic(value any) bool {
+	switch value.(type) {
+	case goja.Value, *goja.Exception:
+		return true
+	}
+	return false
+}
+
+func isUncatchableVMPanic(value any) bool {
+	err, ok := value.(error)
+	return ok && runtimeUncatchableCompletion(err)
 }
 
 func invokeAbortSignalStep(callback func()) (value any, panicked bool) {

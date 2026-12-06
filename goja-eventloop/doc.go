@@ -46,9 +46,9 @@
 // Adapter.Bind keeps Goja's native global Promise constructor and prototype as
 // the JavaScript intrinsics. Native Goja promise jobs such as async/await
 // continuations are routed into the event loop's microtask queue. Bind replaces
-// Promise.all, Promise.race, Promise.allSettled, and Promise.any with wrappers
-// for the declared Node semantics. Promise.withResolvers and Promise.try are
-// installed only when absent.
+// Promise.all, Promise.race, Promise.allSettled, Promise.any,
+// Promise.withResolvers, and Promise.try with wrappers for the declared Node
+// semantics, independent of the linked Goja version or preinstalled methods.
 //
 // Process APIs:
 //   - process.on / once / off / emit / listenerCount / emitWarning
@@ -127,9 +127,13 @@
 // Thrown callback errors emit `process.uncaughtExceptionMonitor` and
 // `process.uncaughtException`; without an `uncaughtException` handler the adapter
 // enters the fatal path, emits `exit`, and suppresses later JavaScript callbacks,
-// including `exit` microtasks and Promise jobs. Synchronous `AbortSignal` and
+// including `exit` microtasks and Promise jobs. Catchable `AbortSignal` and
 // `EventTarget` callback invocation or `handleEvent` lookup failures use the
-// same process exception path. Listener return values are ignored; returned
+// same process exception path; uncatchable completions, including
+// `process.exit()`, host abort, and stack overflow, unwind the current dispatch
+// before later listeners or dependent signals run. Synchronous event dispatch
+// and calls to `AbortController.prototype.abort()` remain allowed inside a
+// process `exit` handler. Listener return values are ignored; returned
 // thenables are not inspected, and returned native Promise rejections retain
 // ordinary `unhandledRejection` and `rejectionHandled` tracking.
 // Promise `then`, `catch`, and `finally` callback exceptions reject the returned
@@ -153,8 +157,9 @@
 // predicates; they return true only while the exact runtime/loop pair remains
 // claimed by that adapter.
 // JavaScript exceptions raised by direct Goja operations inside a submitted
-// callback enter the adapter's uncaught-exception path; native Go panics retain
-// the event loop callback-panic contract.
+// callback enter the adapter's uncaught-exception path. Host abort and
+// process.exit completions follow the same control path as JavaScript callbacks;
+// native Go panics and runtime.Goexit retain the event loop contract.
 // [Adapter.NewPromise] is owner-only. Its returned [PromiseSettler] may be used
 // from another goroutine; result callbacks and native settlement execute under
 // the logical owner.

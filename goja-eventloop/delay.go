@@ -72,21 +72,18 @@ func (a *Adapter) finishDelay(state *adapterDelayState, rejected bool, result an
 	return true
 }
 
-func (a *Adapter) takeDelayStates() []*adapterDelayState {
-	if a == nil || a.delayHead == nil {
-		return nil
+func (a *Adapter) settleTerminalDelays() {
+	// Settlement crosses a runtime-owner boundary and may stop native Go
+	// iterators. Claim each delay immediately before settling it so a stop's
+	// panic or runtime.Goexit cannot detach and strand the remaining results.
+	defer func() {
+		if a.delayHead != nil {
+			a.settleTerminalDelays()
+		}
+	}()
+	for a.delayHead != nil {
+		a.finishDelay(a.delayHead, false, goja.Undefined())
 	}
-	var states []*adapterDelayState
-	for state := a.delayHead; state != nil; {
-		next := state.next
-		state.prev = nil
-		state.next = nil
-		state.linked = false
-		states = append(states, state)
-		state = next
-	}
-	a.delayHead = nil
-	return states
 }
 
 func (a *Adapter) settleClaimedDelay(state *adapterDelayState, rejected bool, result any) {

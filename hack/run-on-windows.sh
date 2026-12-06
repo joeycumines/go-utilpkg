@@ -23,7 +23,7 @@
 #   Local trap handler provides backup cleanup on connection failure.
 #
 # REQUIREMENTS:
-#   Local:  sh (POSIX), git, tar, perl, ssh, sed, base64
+#   Local:  sh (POSIX), git, tar, perl, ssh, sed, base64, mktemp
 #   Remote: OpenSSH Server (cmd.exe default shell), PowerShell 5.1+,
 #           WSL (wsl.exe with wslpath, bash, tar)
 #
@@ -54,6 +54,7 @@ fi
 SSH_HOST="$1"
 shift
 
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
 if [ -z "$REPO_ROOT" ]; then
   echo "Error: Must be run from within a git repository." >&2
@@ -151,7 +152,12 @@ echo ">>>   WSL path:     $WSL_PATH" >&2
 # -ErrorAction SilentlyContinue is a harmless no-op.
 
 CLEANUP_FIRED=0
-cleanup_remote() {
+ARCHIVE_DIR=
+cleanup_workspaces() {
+  if [ -n "$ARCHIVE_DIR" ]; then
+    rm -rf "$ARCHIVE_DIR"
+    ARCHIVE_DIR=
+  fi
   if [ "$CLEANUP_FIRED" = "0" ] && [ -n "$WIN_PATH" ]; then
     CLEANUP_FIRED=1
     ssh -o ConnectTimeout=5 -T "$SSH_HOST" \
@@ -159,12 +165,12 @@ cleanup_remote() {
       2>/dev/null || true
   fi
 }
-trap cleanup_remote EXIT INT TERM
+trap cleanup_workspaces EXIT INT TERM
 
 # ==============================================================================
 # SSH #2 — DATA TRANSFER
 # ==============================================================================
-# Streams a gzipped tarball of the repo directly over SSH's binary channel.
+# Transfers a verified, complete gzipped tarball over SSH's binary channel.
 # The data path is: local tar → SSH transport → cmd.exe → wsl.exe → bash → tar.
 # PowerShell is NOT in this path — this avoids the stdin piping bugs that
 # plague PowerShell's System.Diagnostics.Process with large binary streams.
@@ -178,31 +184,18 @@ trap cleanup_remote EXIT INT TERM
 #   - --warning=no-unknown-keyword on extraction suppresses harmless warnings
 #     from macOS bsdtar's extended attribute headers (e.g., com.apple.provenance).
 #
-# Pipeline details:
-#   - cd REPO_ROOT: consistent path resolution regardless of caller's CWD.
-#   - git ls-files -c -o --exclude-standard -z: lists tracked AND untracked
-#     (non-ignored) files, NUL-delimited. Modified files are listed by name;
-#     tar archives their actual disk content (not the index version).
-#   - perl -0ne 'print if -e': filters ghost files (tracked by git but
-#     deleted from disk) that would cause tar to fail with "No such file".
-#   - tar --null -T -: reads NUL-delimited file list from stdin.
+# The shared producer preserves working-tree bytes and NUL-delimited names,
+# omits tracked deletions, and disables macOS metadata. It checks every stage
+# before transfer, including on shells without pipefail.
 
 echo ">>> Transferring repository to $SSH_HOST..." >&2
 
-# COPYFILE_DISABLE=1 prevents macOS bsdtar from embedding Apple extended
-# attributes (LIBARCHIVE.xattr.*) that trigger harmless but noisy warnings
-# on GNU tar extraction. Harmless no-op on non-macOS platforms.
-# --no-mac-metadata (macOS bsdtar only) prevents xattr and ACL metadata.
-TAR_CREATE_FLAGS="--null -T - -cz -f -"
-case "$(uname -s)" in
-  Darwin) TAR_CREATE_FLAGS="--no-mac-metadata $TAR_CREATE_FLAGS" ;;
-esac
-
-(cd "$REPO_ROOT" &&
-  git ls-files -c -o --exclude-standard -z |
-  perl -0ne 'print if -e' |
-  COPYFILE_DISABLE=1 tar $TAR_CREATE_FLAGS) |
-  ssh -T "$SSH_HOST" "C:\\Windows\\System32\\wsl.exe -e bash -c \"tar --warning=no-unknown-keyword -xzf - -C '${WSL_PATH}'\""
+ARCHIVE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/go-utilpkg-windows.XXXXXX")
+ARCHIVE_DIR=$(cd "$ARCHIVE_DIR" && pwd -P)
+sh "$SCRIPT_DIR/archive-worktree.sh" "$REPO_ROOT" "$ARCHIVE_DIR/source.tar.gz" -z
+ssh -T "$SSH_HOST" "C:\\Windows\\System32\\wsl.exe -e bash -c \"tar --warning=no-unknown-keyword -xzf - -C '${WSL_PATH}'\"" < "$ARCHIVE_DIR/source.tar.gz"
+rm -rf "$ARCHIVE_DIR"
+ARCHIVE_DIR=
 
 echo ">>> Transfer complete." >&2
 

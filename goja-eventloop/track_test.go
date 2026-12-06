@@ -135,14 +135,20 @@ func TestTrackPromise_TerminalSweepRejectsPending(t *testing.T) {
 	loopDone := make(chan struct{})
 	go func() { _ = loop.Run(ctx); close(loopDone) }()
 
+	started := make(chan struct{})
 	var promiseVal goja.Value
 	_ = adapter.Submit(func(_ *goja.Runtime) {
 		promiseVal = adapter.TrackPromise(ctx, func(ctx context.Context, settle TrackedSettlement) {
+			close(started)
 			<-ctx.Done() // abandoned: returns without settling
 		})
 	})
 
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not start")
+	}
 	cancel()
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutdownCancel()
@@ -165,25 +171,71 @@ func TestTrackPromise_TerminalSweepRejectsPending(t *testing.T) {
 
 func TestTrackPromise_ExactlyOnceUnderRace(t *testing.T) {
 	a := newTrackTestAdapter(t)
-	var wg sync.WaitGroup
-	for range 50 {
-		wg.Add(1)
+	// Suppress fatal exit on unhandledRejection when the rejecting racer wins.
+	installed := make(chan struct{})
+	if err := a.Submit(func(rt *goja.Runtime) {
+		if _, err := rt.RunString(`process.on("unhandledRejection", function() {});`); err != nil {
+			t.Error(err)
+		}
+		close(installed)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-installed
+	const count = 50
+	promises := make([]*goja.Promise, count)
+	var workers sync.WaitGroup
+	var submitted sync.WaitGroup
+	for index := range count {
+		submitted.Add(1)
+		workers.Add(1)
+		i := index
 		err := a.Submit(func(_ *goja.Runtime) {
-			defer wg.Done()
+			defer submitted.Done()
 			p := a.TrackPromise(context.Background(), func(ctx context.Context, settle TrackedSettlement) {
+				defer workers.Done()
 				var inner sync.WaitGroup
 				inner.Add(2)
 				go func() { defer inner.Done(); _ = settle.Settle(false, aUndefinedRT) }()
 				go func() { defer inner.Done(); _ = settle.Settle(true, aErrRT) }()
 				inner.Wait()
 			})
-			_ = p
+			promises[i], _ = p.Export().(*goja.Promise)
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	wg.Wait()
+	submitted.Wait()
+	workers.Wait()
+
+	// Barrier on the owner goroutine so all submitted settlements have run.
+	settled := make(chan struct{})
+	if err := a.Submit(func(_ *goja.Runtime) {
+		for i, p := range promises {
+			if p == nil {
+				t.Errorf("promise %d is nil", i)
+				continue
+			}
+			if p.State() == goja.PromiseStatePending {
+				t.Errorf("promise %d still pending after settlement barrier", i)
+			}
+		}
+		a.bridgesMu.Lock()
+		n := len(a.pendingBridges)
+		a.bridgesMu.Unlock()
+		if n != 0 {
+			t.Errorf("pendingBridges = %d, want 0", n)
+		}
+		close(settled)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-settled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for settlement barrier")
+	}
 }
 
 func aUndefinedRT(rt *goja.Runtime) any { return goja.Undefined() }
@@ -519,14 +571,20 @@ func TestTrackPromise_TerminalSweepRejectsPendingWithGoError(t *testing.T) {
 	loopDone := make(chan struct{})
 	go func() { _ = loop.Run(ctx); close(loopDone) }()
 
+	started := make(chan struct{})
 	var promiseVal goja.Value
 	_ = adapter.Submit(func(_ *goja.Runtime) {
 		promiseVal = adapter.TrackPromise(ctx, func(ctx context.Context, settle TrackedSettlement) {
+			close(started)
 			<-ctx.Done() // abandoned: returns without settling
 		})
 	})
 
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not start")
+	}
 	cancel()
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutdownCancel()

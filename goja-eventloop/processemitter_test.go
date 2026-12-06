@@ -222,6 +222,33 @@ func TestProcessEventEmitterCoreCapturedAtConstruction(t *testing.T) {
 	}
 }
 
+func TestProcessEventEmitterRemoveListenerMatchedIdentitySkipsGetter(t *testing.T) {
+	adapter := newBoundAdapterForNode26Test(t)
+	value, err := adapter.runtime.RunString(`
+		(() => {
+			function first() {}
+			function matched() {}
+			process.on("matched", first);
+			process.on("matched", matched);
+			let getterCalls = 0;
+			// Install after registration: Node's newListener path may read this
+			// property, but an exact match in a listener array must not read it.
+			Object.defineProperty(matched, "listener", {
+				get() { getterCalls++; throw new Error("unexpected listener getter"); },
+			});
+			const removed = process.off("matched", matched);
+			return [removed === process, getterCalls, process.listenerCount("matched"),
+				process._events.matched === first].join(",");
+		})()
+	`)
+	if err != nil {
+		t.Fatalf("RunString: %v", err)
+	}
+	if got := value.String(); got != "true,0,1,true" {
+		t.Fatalf("matched listener removal = %q, want %q", got, "true,0,1,true")
+	}
+}
+
 func TestProcessEventEmitterObservableStateAndKeyCoercion(t *testing.T) {
 	adapter := newBoundAdapterForNode26Test(t)
 	value, err := adapter.runtime.RunString(`
