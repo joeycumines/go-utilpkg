@@ -21,6 +21,6 @@ require (
 	github.com/joeycumines/goja v0.0.0-20261129035132-99b96424b92c // indirect
 	github.com/joeycumines/goja_nodejs v0.0.0-20261129134948-67a9cb784521 // indirect
 	github.com/joeycumines/logiface v0.7.0 // indirect
-	golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1 // indirect
+	golang.org/x/exp v0.0.0-20261206190424-7640f1e0f9bf // indirect
 	golang.org/x/text v0.44.0 // indirect
 )

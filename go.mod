@@ -11,11 +11,11 @@ require (
 	github.com/dkorunic/betteralign v0.16.1 // indirect
 	github.com/google/renameio/v2 v2.0.2 // indirect
 	github.com/grailbio/base v0.0.11 // indirect
-	github.com/joeycumines/grit v0.0.0-20261129080607-8add508a9e3b // indirect
+	github.com/joeycumines/grit v0.0.0-20261206163201-3041e04d2c32 // indirect
 	github.com/joeycumines/simple-command-output-filter v0.2.1 // indirect
 	github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58 // indirect
 	github.com/yuin/goldmark v1.8.7 // indirect
-	golang.org/x/exp/typeparams v0.0.0-20261204235906-32bfc6760be1 // indirect
+	golang.org/x/exp/typeparams v0.0.0-20261206190424-7640f1e0f9bf // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/perf v0.0.0-20261117185222-4febdb082b2c // indirect
 	golang.org/x/sync v0.25.0 // indirect

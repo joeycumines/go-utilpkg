@@ -113,8 +113,8 @@ github.com/jmespath/go-jmespath v0.0.0-20180206201540-c2b33e8439af/go.mod h1:Nht
 github.com/jmespath/go-jmespath v0.4.0 h1:BEgLn5cpjn8UN1mAw4NjwDrS35OdebyEtFe+9YPoQUg=
 github.com/jmespath/go-jmespath v0.4.0/go.mod h1:T8mJZnbsbmF+m6zOOFylbeCJqk5+pHWvzYPziyZiYoo=
 github.com/jmespath/go-jmespath/internal/testify v1.5.1/go.mod h1:L3OGu8Wl2/fWfCI6z80xFu9LTZmf1ZRjMHUOPmWr69U=
-github.com/joeycumines/grit v0.0.0-20261129080607-8add508a9e3b h1:kDPKCKmje8IQ9vuJOdix5d+lfPdpRgvpjGcfUyUYxeo=
-github.com/joeycumines/grit v0.0.0-20261129080607-8add508a9e3b/go.mod h1:v6GfU0T4Xjooc08uhLJzXPosSqdgyTdroFC58OD2b7M=
+github.com/joeycumines/grit v0.0.0-20261206163201-3041e04d2c32 h1:9NtvtpKvwEzpbwkAscDEJ+8n/Ddrmx6PBFVop5i+lKM=
+github.com/joeycumines/grit v0.0.0-20261206163201-3041e04d2c32/go.mod h1:v6GfU0T4Xjooc08uhLJzXPosSqdgyTdroFC58OD2b7M=
 github.com/joeycumines/simple-command-output-filter v0.2.1 h1:JAFCaVqp6X1/eXsOeLXBijJDBRLO5mb3my7UiWzXBqo=
 github.com/joeycumines/simple-command-output-filter v0.2.1/go.mod h1:B47VLxcr1bffet3tIBgW4I7wxyySl9D43sdhE16GwHY=
 github.com/json-iterator/go v1.1.9/go.mod h1:KdQUCv79m/52Kvf8AW2vK1V8akMuk1QjK/uOdHXbAo4=
@@ -197,8 +197,8 @@ golang.org/x/exp v0.0.0-20190125153040-c74c464bbbf2/go.mod h1:CJ0aWSM057203Lf6IL
 golang.org/x/exp v0.0.0-20190306152737-a1d7652674e8/go.mod h1:CJ0aWSM057203Lf6IL+f9T1iT9GByDxfZKAQTCR3kQA=
 golang.org/x/exp v0.0.0-20190510132918-efd6b22b2522/go.mod h1:ZjyILWgesfNpC6sMxTJOJm9Kp84zZh5NQWvqDGG3Qr8=
 golang.org/x/exp v0.0.0-20190829153037-c13cbed26979/go.mod h1:86+5VVa7VpoJ4kLfm080zCjGlMRFzhUhsZKEZO7MGek=
-golang.org/x/exp/typeparams v0.0.0-20261204235906-32bfc6760be1 h1:9ZLNuFwWBlpvY4wEusH+zrshfrQWdMhIi3aG2YxQQiI=
-golang.org/x/exp/typeparams v0.0.0-20261204235906-32bfc6760be1/go.mod h1:qkMnvgP8C7+xkci04txL2SJFc/0PGqnkf6gs5JUC43E=
+golang.org/x/exp/typeparams v0.0.0-20261206190424-7640f1e0f9bf h1:wi1itQNd1iEtBBzQ6cy/vUvpDhQjGhUGtsLb2tDmgjU=
+golang.org/x/exp/typeparams v0.0.0-20261206190424-7640f1e0f9bf/go.mod h1:qkMnvgP8C7+xkci04txL2SJFc/0PGqnkf6gs5JUC43E=
 golang.org/x/image v0.0.0-20180708004352-c73c2afc3b81/go.mod h1:ux5Hcp/YLpHSI86hEcLt0YII63i6oz57MZXIpbrjZUs=
 golang.org/x/image v0.0.0-20190227222117-0694c2d4d067/go.mod h1:kZ7UVZpmo3dzQBMxlp+ypCbDeSB+sBbTgSJuh5dn5js=
 golang.org/x/image v0.0.0-20190802002840-cff245a6509b/go.mod h1:FeLwcggjj3mMvU+oOTbSwawSJRM1uh48EjtB4UJZlP0=

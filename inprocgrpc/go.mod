@@ -12,7 +12,7 @@ require (
 	github.com/joeycumines/go-catrate v0.0.0-20261113052754-abefed04962d // indirect
 	github.com/joeycumines/goroutineid v1.2.0 // indirect
 	github.com/joeycumines/logiface v0.7.0 // indirect
-	golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1 // indirect
+	golang.org/x/exp v0.0.0-20261206190424-7640f1e0f9bf // indirect
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect

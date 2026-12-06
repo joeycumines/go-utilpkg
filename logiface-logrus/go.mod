@@ -6,7 +6,7 @@ require (
 	github.com/joeycumines/logiface v0.7.0
 	github.com/joeycumines/logiface-testsuite v0.0.0-20261113052742-91e69f3570d3
 	github.com/sirupsen/logrus v1.10.2
-	golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1
+	golang.org/x/exp v0.0.0-20261206190424-7640f1e0f9bf
 )
 
 require (
