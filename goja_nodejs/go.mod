@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/dop251/base64dec v0.0.0-20231022112746-c6c9f9a96217
-	github.com/joeycumines/goja v0.0.0-20261206201419-53776077c5c6
+	github.com/joeycumines/goja v0.0.0-20261207054155-31ca3d72f20b
 	go.uber.org/goleak v1.3.0
 	golang.org/x/net v0.63.0
 	golang.org/x/text v0.44.0

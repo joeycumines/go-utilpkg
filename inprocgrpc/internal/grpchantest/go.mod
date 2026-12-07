@@ -16,7 +16,7 @@ require (
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/jhump/protoreflect v1.19.0 // indirect
 	github.com/jhump/protoreflect/v2 v2.0.1 // indirect
-	github.com/joeycumines/go-catrate v0.0.0-20261113052754-abefed04962d // indirect
+	github.com/joeycumines/go-catrate v0.0.0-20261207062514-5e9e8e2e505d // indirect
 	github.com/joeycumines/goroutineid v1.2.0 // indirect
 	github.com/joeycumines/logiface v0.7.0 // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
