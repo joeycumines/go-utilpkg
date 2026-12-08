@@ -8,10 +8,10 @@ require (
 	github.com/aclements/go-moremath v0.0.0-20241023150245-c8bbc672ef66 // indirect
 	github.com/aws/aws-sdk-go v1.44.259 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
-	github.com/dkorunic/betteralign v0.16.1 // indirect
+	github.com/dkorunic/betteralign v0.16.2 // indirect
 	github.com/google/renameio/v2 v2.0.2 // indirect
 	github.com/grailbio/base v0.0.11 // indirect
-	github.com/joeycumines/grit v0.0.0-20261206163201-3041e04d2c32 // indirect
+	github.com/joeycumines/grit v0.0.0-20261208140121-d63e5ffc6b67 // indirect
 	github.com/joeycumines/simple-command-output-filter v0.2.1 // indirect
 	github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58 // indirect
 	github.com/yuin/goldmark v1.8.7 // indirect

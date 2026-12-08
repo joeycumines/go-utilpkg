@@ -6,8 +6,8 @@ github.com/go-sourcemap/sourcemap v2.1.4+incompatible h1:a+iTbH5auLKxaNwQFg0B+TC
 github.com/go-sourcemap/sourcemap v2.1.4+incompatible/go.mod h1:F8jJfvm2KbVjc5NqelyYJmf/v5J0dwNLS2mL4sNA1Jg=
 github.com/goccy/go-yaml v1.19.2 h1:PmFC1S6h8ljIz6gMRBopkjP1TVT7xuwrButHID66PoM=
 github.com/goccy/go-yaml v1.19.2/go.mod h1:XBurs7gK8ATbW4ZPGKgcbrY1Br56PdM69F7LkFRi1kA=
-github.com/google/pprof v0.0.0-20261202234627-4b15199a2382 h1:zfxO3oPYxJ13GK9I2FdhHxxAPHB69leHipz2jpCWxjU=
-github.com/google/pprof v0.0.0-20261202234627-4b15199a2382/go.mod h1:yUo1AMMpsPIDFGuwDK8nLcf8+vvAd5l2O6JDZ6hpwrM=
+github.com/google/pprof v0.0.0-20261207092506-5fc685c84086 h1:/TMHBw5BY5bamucwagl3SB8jhi9AVZ1OG18bHLyLoY0=
+github.com/google/pprof v0.0.0-20261207092506-5fc685c84086/go.mod h1:yUo1AMMpsPIDFGuwDK8nLcf8+vvAd5l2O6JDZ6hpwrM=
 github.com/hexops/gotextdiff v1.0.3 h1:gitA9+qJrrTCsiCl7+kh75nPqQt1cx4ZkudSTLoUqJM=
 github.com/hexops/gotextdiff v1.0.3/go.mod h1:pSWU5MAI3yDq+fZBTazCSJysOMbxWL1BSow5/V2vxeg=
 github.com/joeycumines/go-catrate v0.0.0-20261207062514-5e9e8e2e505d h1:FgfGczjqmUax4cd9B4FTeHK4Gx3tNj8m39ineuWnrI0=
@@ -16,8 +16,8 @@ github.com/joeycumines/go-eventloop v0.1.0 h1:XW4vRkjDODCNOC2jq1+nMH8WQfdEnpgVob
 github.com/joeycumines/go-eventloop v0.1.0/go.mod h1:VhgxVSXu+CukSTWUlmoVVE2ui12dNfzgM1b0loD4gWw=
 github.com/joeycumines/go-utilpkg/jsonenc v0.0.0-20260908035720-54c96e4412a1 h1:nsXzY+CLB4JXeCiX66xUtP9aq0cwRrFNKLmQdIb1uck=
 github.com/joeycumines/go-utilpkg/jsonenc v0.0.0-20260908035720-54c96e4412a1/go.mod h1:GDxgeJHBdDYTUbJd3dJF/Sflw5SeULvJCFZkTHE+B5Y=
-github.com/joeycumines/goja v0.0.0-20261207054155-31ca3d72f20b h1:qzvZxpnYHSFo39MB0hhveWr2/8mfNgPzsFUoYpXEWFI=
-github.com/joeycumines/goja v0.0.0-20261207054155-31ca3d72f20b/go.mod h1:5+7vnCPJiTHtBl+Tjl5SnZq991DDDHuoR3Mm02iMggc=
+github.com/joeycumines/goja v0.0.0-20261207071424-30653d68e3fa h1:1AfMbqfJYA02K5Jka+g0qPTonOnbxrEs7ROblsXj0wI=
+github.com/joeycumines/goja v0.0.0-20261207071424-30653d68e3fa/go.mod h1:qshF/dY7hUjJH9Ji/N88cVaE+ZWC9YbCItd7HCls52A=
 github.com/joeycumines/goroutineid v1.2.0 h1:vwWSymgJinX/V9ORJ8rRPflk5YCfppuQK4yE5OkL5L4=
 github.com/joeycumines/goroutineid v1.2.0/go.mod h1:7OA3UYF08W8HAo6Y4vATcliS87/zEHqvygwQxtbxQis=
 github.com/joeycumines/logiface v0.7.0 h1:SkQqJkLykRqmc2TfadY3s+ykhY+UoNlVeGCaWJ/s7Sc=

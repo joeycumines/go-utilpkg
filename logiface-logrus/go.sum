@@ -6,8 +6,8 @@ github.com/joeycumines/go-utilpkg/jsonenc v0.0.0-20260908035720-54c96e4412a1 h1:
 github.com/joeycumines/go-utilpkg/jsonenc v0.0.0-20260908035720-54c96e4412a1/go.mod h1:GDxgeJHBdDYTUbJd3dJF/Sflw5SeULvJCFZkTHE+B5Y=
 github.com/joeycumines/logiface v0.7.0 h1:SkQqJkLykRqmc2TfadY3s+ykhY+UoNlVeGCaWJ/s7Sc=
 github.com/joeycumines/logiface v0.7.0/go.mod h1:Ne7/IqTVsCoD6L5JywncxcUl9XnpF/iDhnybgucgJCE=
-github.com/joeycumines/logiface-testsuite v0.0.0-20261207062546-5813c121ebd8 h1:qld7MGr1zfIOEA+Xn0b+sRW+yAjT5KmNBfUWkwEK6RY=
-github.com/joeycumines/logiface-testsuite v0.0.0-20261207062546-5813c121ebd8/go.mod h1:DILn3O/qsnR6eq3MSM+Tpfuh4NpRZGD/3eGq4Q5p8Zc=
+github.com/joeycumines/logiface-testsuite v0.0.0-20261207071347-9ca194e5c087 h1:LFm4NdLjRK3WEorFd4K1qf+JHBoMmiuyD770T8e0ixA=
+github.com/joeycumines/logiface-testsuite v0.0.0-20261207071347-9ca194e5c087/go.mod h1:QzhGXWyz2YdfFqhZoB8WOasoAOeDY9ElD4qDU5kPe/k=
 github.com/joeycumines/stumpy v0.4.1 h1:4idZEq/2Fi6mAy9sdk8j+P+ENlaLh1S8c9ymZQLoNzA=
 github.com/joeycumines/stumpy v0.4.1/go.mod h1:qy2xFa8+dwh5DlgWa1WlZqld+1wyGVJEVwZlRNJvR6E=
 github.com/sirupsen/logrus v1.10.2 h1:G2SED73/qrAu6YwbdxOD6peLkCBI3z7L+ykJFTXJBBo=
