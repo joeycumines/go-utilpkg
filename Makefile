@@ -233,13 +233,15 @@ MAKEFILE_TARGET_PREFIXES ?=
 GO ?= go
 GO_FLAGS ?=
 GO_TEST_FLAGS ?=
+# GO_TEST_P, when set to a number, is passed to go test as -p N.
+GO_TEST_P ?=
 GO_PACKAGES ?= ./...
 # callable variables, with param $1 being a go module slug (see go_module_slug_to_path)
 # N.B. empty values are treated as unset: an explicitly empty GO_PACKAGES or
 # GO_PACKAGES.<slug> falls back to ./..., rather than invoking the tools with no
 # package patterns (which would silently limit them to the module root)
 go_module_slug_to_packages = $(or $(GO_PACKAGES.$1),$(GO_PACKAGES),./...)
-GO_TEST ?= $(GO) -C $(call go_module_slug_to_path,$1) test $(GO_FLAGS) $(GO_TEST_FLAGS)
+GO_TEST ?= $(GO) -C $(call go_module_slug_to_path,$1) test $(GO_FLAGS) $(if $(strip $(GO_TEST_P)),-p $(strip $(GO_TEST_P))) $(GO_TEST_FLAGS)
 GO_BUILD ?= $(GO) -C $(call go_module_slug_to_path,$1) build $(GO_FLAGS)
 GO_VET ?= $(GO) -C $(call go_module_slug_to_path,$1) vet $(GO_FLAGS)
 # simple command variables
